@@ -364,7 +364,7 @@ export function maskToolObservation(event) {
   } else if (name === 'web.fetch' || name === 'browser.open' || name === 'browser.snapshot') {
     target = String(res?.url || args.url || '').slice(0, 120);
     detail = [res?.status ? `HTTP ${res.status}` : '', rawChars ? `${rawChars}c` : ''].filter(Boolean).join(' · ');
-  } else if (name === 'web.search' || name === 'memory.search' || name === 'task.history') {
+  } else if (name === 'web.search' || name === 'memory.search' || name === 'memory.recall_chats' || name === 'task.history') {
     target = String(args.query || '').slice(0, 80);
     const n = Array.isArray(res?.results) ? res.results.length : Array.isArray(res?.memories) ? res.memories.length : Array.isArray(res?.events) ? res.events.length : null;
     detail = n !== null ? `${n} hits` : '';

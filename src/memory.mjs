@@ -359,6 +359,82 @@ export function formatMemoryMarkdown(memories = [], { supersededCount = 0 } = {}
   return lines.join('\n');
 }
 
+const ENTITY_STOP = new Set([
+  'the', 'and', 'for', 'that', 'this', 'with', 'from', 'have', 'your', 'about', 'what', 'when',
+  'where', 'which', 'would', 'could', 'should', 'always', 'never', 'prefer', 'prefers', 'using',
+  'used', 'uses', 'instead', 'over', 'into', 'more', 'some', 'than', 'then', 'them', 'they',
+  'were', 'been', 'will', 'make', 'like', 'also', 'only', 'very', 'keep', 'note', 'fact',
+  'global', 'project', 'preference', 'convention', 'decision', 'episode', 'system', 'default',
+]);
+
+export function extractEntities(text = '', tags = [], scope = 'global') {
+  const entities = new Set();
+  const add = raw => {
+    const clean = String(raw || '').toLowerCase().replace(/^[@#./]+|[,.:;!?()[\]{}"'`]+$/g, '').trim();
+    if (clean.length >= 2 && clean.length <= 48 && !ENTITY_STOP.has(clean) && /[a-z0-9]/.test(clean)) {
+      entities.add(clean);
+    }
+  };
+  if (typeof scope === 'string' && scope.startsWith('project:')) {
+    const base = scope.slice('project:'.length).split(/[\\/]+/).filter(Boolean).pop();
+    if (base) add(base);
+  }
+  if (Array.isArray(tags)) {
+    for (const t of tags) add(t);
+  }
+  const src = String(text || '');
+  // File paths / symbols (e.g. src/memory.mjs, G0DC0D3, HyperTuner, gpt-5.4, claude-4)
+  for (const m of src.matchAll(/\b(?:[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+|[A-Z0-9][A-Z0-9_-]{2,}|[a-z]+[-_][a-z0-9.-]+|[a-z0-9_-]+\.(?:mjs|js|ts|py|rs|go|swift|sql|json|css|html|sh))\b/g)) {
+    add(m[0]);
+  }
+  // Capitalized proper nouns / product names (not sentence-initial stop words)
+  for (const m of src.matchAll(/\b[A-Z][a-zA-Z0-9._-]{2,32}\b/g)) {
+    add(m[0]);
+  }
+  // Backtick-quoted identifiers
+  for (const m of src.matchAll(/`([^`\n]{2,48})`/g)) {
+    add(m[1]);
+  }
+  return [...entities].slice(0, 14);
+}
+
+export function extractEntityTriples(title = '', content = '', tags = [], scope = 'global') {
+  const combined = `${title}\n${content}`;
+  const entities = extractEntities(combined, tags, scope);
+  if (entities.length < 2) return [];
+  const lower = combined.toLowerCase();
+  const relation = /\b(instead of|replaced|migrated from|switched from)\b/.test(lower) ? 'replaced'
+    : /\b(never|avoid|do not use|don't use|ban|disable)\b/.test(lower) ? 'avoids'
+    : /\b(prefer|prefers|always use|default to)\b/.test(lower) ? 'prefers'
+    : /\b(fixed|fix|bug|resolved|crash|regression)\b/.test(lower) ? 'fixed'
+    : /\b(decided|decision|architecture|chose|chosen)\b/.test(lower) ? 'decided'
+    : 'relates_to';
+  const triples = [];
+  const primary = entities[0];
+  for (let i = 1; i < Math.min(entities.length, 8); i++) {
+    triples.push({ subject: primary, relation, object: entities[i] });
+  }
+  if (entities.length >= 3) {
+    triples.push({ subject: entities[1], relation, object: entities[2] });
+  }
+  return triples;
+}
+
+export function cosineSimilarity(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length === 0 || a.length !== b.length) return 0;
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    const x = Number(a[i]);
+    const y = Number(b[i]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return 0;
+    dot += x * y;
+    na += x * x;
+    nb += y * y;
+  }
+  const denom = Math.sqrt(na) * Math.sqrt(nb);
+  return denom > 0 ? dot / denom : 0;
+}
+
 export class MemoryStore {
   constructor(store, { extraSecrets = () => [] } = {}) {
     if (!store || !store.db) throw new Error('Store instance is required for MemoryStore');
@@ -371,6 +447,119 @@ export class MemoryStore {
 
   get hasFts() {
     return Boolean(this.store.hasMemoryFts);
+  }
+
+  _syncMemoryEdges(memoryId, { scope = 'global', title = '', content = '', tags = [], now = new Date().toISOString() } = {}) {
+    if (!memoryId) return;
+    this._stmt('DELETE FROM memory_edges WHERE memory_id = ?').run(memoryId);
+    const triples = extractEntityTriples(title, content, tags, scope);
+    if (!triples.length) return;
+    const ins = this._stmt(
+      'INSERT OR REPLACE INTO memory_edges(id, memory_id, subject, relation, object, scope, valid_from, valid_until) VALUES(?, ?, ?, ?, ?, ?, ?, NULL)'
+    );
+    for (let i = 0; i < triples.length; i++) {
+      const t = triples[i];
+      ins.run(`${memoryId}:e${i}`, memoryId, t.subject, t.relation, t.object, scope, now);
+    }
+  }
+
+  _invalidateMemoryEdges(memoryId, now = new Date().toISOString(), hard = false) {
+    if (!memoryId) return;
+    if (hard) this._stmt('DELETE FROM memory_edges WHERE memory_id = ?').run(memoryId);
+    else this._stmt('UPDATE memory_edges SET valid_until = ? WHERE memory_id = ? AND valid_until IS NULL').run(now, memoryId);
+  }
+
+  setEmbedding(memoryId, vector, model = 'local') {
+    const cleanId = String(memoryId || '').trim();
+    if (!cleanId || !Array.isArray(vector) || vector.length < 4) return false;
+    if (!vector.every(v => typeof v === 'number' && Number.isFinite(v))) return false;
+    try {
+      this._stmt(
+        'INSERT OR REPLACE INTO memory_embeddings(memory_id, model, dims, vector, updated_at) VALUES(?, ?, ?, ?, ?)'
+      ).run(cleanId, String(model || 'local').slice(0, 80), vector.length, JSON.stringify(vector), new Date().toISOString());
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  semanticSearch(queryVector, { scope = null, includeGlobal = true, includeMuted = true, limit = 12, minSimilarity = 0.25 } = {}) {
+    if (!Array.isArray(queryVector) || queryVector.length < 4) return [];
+    const cap = Math.max(1, Math.min(50, Number(limit) || 12));
+    try {
+      const { whereParts, scopeParams } = this._searchFilter({ scope, includeGlobal, includeMuted });
+      whereParts.push('e.dims = ?');
+      const params = [...scopeParams, queryVector.length];
+      const rows = this._stmt(
+        `SELECT ${MEM_SELECT_M_COLS}, e.vector AS emb_vector
+         FROM memory_embeddings e
+         JOIN memories m ON m.id = e.memory_id
+         WHERE ${whereParts.join(' AND ')}
+         LIMIT 500`
+      ).all(...params);
+      const scored = [];
+      for (const row of rows) {
+        let vec;
+        try { vec = JSON.parse(row.emb_vector); } catch { continue; }
+        const sim = cosineSimilarity(queryVector, vec);
+        if (sim >= minSimilarity) {
+          scored.push({ memory: hydrateRow(row), similarity: sim });
+        }
+      }
+      scored.sort((a, b) => b.similarity - a.similarity);
+      return scored.slice(0, cap);
+    } catch {
+      return [];
+    }
+  }
+
+  _expandEntityGraph(seedEntities = [], { excludeIds = new Set(), scope = null, includeGlobal = true, includeMuted = true, maxHops = 2, limit = 8 } = {}) {
+    const frontier = new Set((seedEntities || []).map(e => String(e || '').toLowerCase().trim()).filter(e => e.length >= 2));
+    if (!frontier.size) return [];
+    const visitedEntities = new Set(frontier);
+    const discovered = new Map(); // memoryId -> { hop, via }
+    const { whereParts, scopeParams } = this._searchFilter({ scope, includeGlobal, includeMuted });
+
+    try {
+      for (let hop = 1; hop <= Math.min(2, maxHops); hop++) {
+        const batch = [...frontier].slice(0, 16);
+        if (!batch.length) break;
+        frontier.clear();
+        const placeholders = batch.map(() => '?').join(',');
+        const rows = this._stmt(
+          `SELECT e.memory_id, e.subject, e.object, m.scope FROM memory_edges e
+           JOIN memories m ON m.id=e.memory_id
+           WHERE e.valid_until IS NULL AND ${whereParts.join(' AND ')}
+             AND (e.subject IN (${placeholders}) OR e.object IN (${placeholders}))
+           LIMIT 120`
+        ).all(...scopeParams, ...batch, ...batch);
+        for (const r of rows) {
+          if (!excludeIds.has(r.memory_id) && !discovered.has(r.memory_id)) {
+            discovered.set(r.memory_id, { hop, via: `${r.subject}↔${r.object}` });
+          }
+          if (hop < maxHops) {
+            if (!visitedEntities.has(r.subject)) { visitedEntities.add(r.subject); frontier.add(r.subject); }
+            if (!visitedEntities.has(r.object)) { visitedEntities.add(r.object); frontier.add(r.object); }
+          }
+        }
+      }
+      if (!discovered.size) return [];
+      const ids = [...discovered.keys()].slice(0, limit * 2);
+      const idPlaceholders = ids.map(() => '?').join(',');
+      const memRows = this._stmt(
+        `SELECT ${MEM_SELECT_M_COLS} FROM memories m WHERE m.valid_until IS NULL AND m.id IN (${idPlaceholders})`
+      ).all(...ids);
+      return memRows
+        .map(r => {
+          const mem = hydrateRow(r);
+          const meta = discovered.get(mem.id);
+          return { memory: mem, hop: meta?.hop || 1, via: meta?.via || '' };
+        })
+        .sort((a, b) => a.hop - b.hop || (b.memory.importance || 0) - (a.memory.importance || 0))
+        .slice(0, limit);
+    } catch {
+      return [];
+    }
   }
 
   _stmt(sql) {
@@ -479,6 +668,7 @@ export class MemoryStore {
           if (this.hasFts) {
             this._stmt('DELETE FROM memories_fts WHERE id = ?').run(peer.id);
           }
+          this._invalidateMemoryEdges(peer.id, now, false);
           superseded.push(peer.id);
         }
       }
@@ -489,6 +679,10 @@ export class MemoryStore {
           id, cleanScope, cleanTitle, cleanContent, cleanTags.join(' ')
         );
       }
+      if (existing && (existing.title !== cleanTitle || existing.content !== cleanContent || existing.tags !== tagsJson)) {
+        this._stmt('DELETE FROM memory_embeddings WHERE memory_id=?').run(id);
+      }
+      this._syncMemoryEdges(id, { scope: cleanScope, title: cleanTitle, content: cleanContent, tags: cleanTags, now });
 
       const saved = this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ?`).get(id);
       return { memory: hydrateRow(saved), created: !existing, supersededIds: superseded };
@@ -518,6 +712,8 @@ export class MemoryStore {
         this._stmt('DELETE FROM memories_fts WHERE id IN (SELECT value FROM json_each(?))').run(JSON.stringify(deleted));
       }
       if (deleted.length) {
+        this._stmt('DELETE FROM memory_edges WHERE memory_id IN (SELECT value FROM json_each(?))').run(JSON.stringify(deleted));
+        this._stmt('DELETE FROM memory_embeddings WHERE memory_id IN (SELECT value FROM json_each(?))').run(JSON.stringify(deleted));
         const removed = new Set(deleted);
         const policy = this.getControlPolicy();
         this.updateControlPolicy({ mutedIds: policy.mutedIds.filter(x => !removed.has(x)), pinnedIds: policy.pinnedIds.filter(x => !removed.has(x)) });
@@ -551,6 +747,7 @@ export class MemoryStore {
         if (this.hasFts) {
           this._stmt('DELETE FROM memories_fts WHERE id = ?').run(mem.id);
         }
+        this._invalidateMemoryEdges(mem.id, now, false);
         forgottenIds.push(mem.id);
       }
     });
@@ -645,10 +842,7 @@ export class MemoryStore {
     return { ok: true, memories: rows.map(hydrateRow) };
   }
 
-  searchMemories({ query = '', scope = null, includeGlobal = true, limit = 10, includeInvalidated = false, includeMuted = true } = {}) {
-    const cap = Math.max(1, Math.min(50, Math.trunc(Number(limit)) || 10));
-    const trimmedQuery = typeof query === 'string' ? query.trim() : '';
-
+  _searchFilter({ scope = null, includeGlobal = true, includeInvalidated = false, includeMuted = true } = {}) {
     const whereParts = [];
     const scopeParams = [];
     let priorityScope = '';
@@ -676,6 +870,15 @@ export class MemoryStore {
         }
       }
     }
+
+    return { whereParts, scopeParams, priorityScope };
+  }
+
+  searchMemories({ query = '', scope = null, includeGlobal = true, limit = 10, includeInvalidated = false, includeMuted = true, queryVector = null } = {}) {
+    const cap = Math.max(1, Math.min(50, Math.trunc(Number(limit)) || 10));
+    const trimmedQuery = typeof query === 'string' ? query.trim() : '';
+
+    const { whereParts, scopeParams, priorityScope } = this._searchFilter({ scope, includeGlobal, includeInvalidated, includeMuted });
 
     const baseWhere = whereParts.length ? `WHERE ${whereParts.join(' AND ')}` : '';
     const orderPriority = "(CASE WHEN m.scope = ? THEN 0 WHEN m.scope = 'global' THEN 1 ELSE 2 END) ASC";
@@ -752,9 +955,43 @@ export class MemoryStore {
       }
     }
 
+    // 2b. Memory 4.0: Entity-Relation Graph 1–2 hop expansion (multi-hop recall across linked notes)
+    const graphRanks = new Map();
+    if (!includeInvalidated) {
+      const seedEntities = new Set(extractEntities(trimmedQuery, [], scope || 'global'));
+      for (const mem of [...candidateMap.values()].slice(0, 4)) {
+        for (const ent of extractEntities(`${mem.title} ${mem.content}`, mem.tags, mem.scope).slice(0, 4)) {
+          seedEntities.add(ent);
+        }
+      }
+      const graphHits = this._expandEntityGraph([...seedEntities], {
+        excludeIds: new Set(candidateMap.keys()),
+        scope,
+        includeGlobal,
+        includeMuted,
+        maxHops: 2,
+        limit: Math.max(6, Math.min(16, cap)),
+      });
+      graphHits.forEach((hit, idx) => {
+        if (!candidateMap.has(hit.memory.id)) candidateMap.set(hit.memory.id, hit.memory);
+        graphRanks.set(hit.memory.id, { rank: idx + 1, hop: hit.hop, via: hit.via });
+      });
+    }
+
+    // 2c. Memory 4.0: Optional Dense Vector Cosine Similarity (when local/provider embeddings exist)
+    const vecRanks = new Map();
+    if (!includeInvalidated && Array.isArray(queryVector) && queryVector.length >= 4) {
+      const vecHits = this.semanticSearch(queryVector, { scope, includeGlobal, includeMuted, limit: Math.max(cap * 2, 16) });
+      vecHits.forEach((hit, idx) => {
+        if (!candidateMap.has(hit.memory.id)) candidateMap.set(hit.memory.id, hit.memory);
+        vecRanks.set(hit.memory.id, { rank: idx + 1, sim: hit.similarity });
+      });
+    }
+
     if (!candidateMap.size) return { ok: true, memories: [] };
 
-    // 3. Hybrid Reciprocal Rank Fusion (RRF): Porter BM25 + char 3-gram/token cosine + scope + kind + importance + recency/access
+    // 3. 4-Signal Hybrid Reciprocal Rank Fusion (RRF):
+    //    Porter BM25 + char 3-gram/token cosine + Entity Graph (1–2 hop) + Dense Vector Cosine
     const candidates = [...candidateMap.values()];
     const lexScores = new Map();
     for (const mem of candidates) {
@@ -769,16 +1006,24 @@ export class MemoryStore {
     const scored = candidates.map(mem => {
       const fRank = ftsRanks.get(mem.id);
       const lRank = lexRanks.get(mem.id);
-      const rrf = (fRank ? 1 / (RRF_K + fRank) : 0) + (lRank ? 0.85 / (RRF_K + lRank) : 0);
+      const gInfo = graphRanks.get(mem.id);
+      const vInfo = vecRanks.get(mem.id);
+      const rrf = (fRank ? 1 / (RRF_K + fRank) : 0)
+        + (lRank ? 0.85 / (RRF_K + lRank) : 0)
+        + (gInfo ? (gInfo.hop === 1 ? 0.72 : 0.48) / (RRF_K + gInfo.rank) : 0)
+        + (vInfo ? 1.15 / (RRF_K + vInfo.rank) : 0);
       const lexSim = lexScores.get(mem.id) || 0;
+      const vecBoost = vInfo ? vInfo.sim * 0.55 : 0;
       const scopeBoost = priorityScope && mem.scope === priorityScope ? 0.35 : 0;
       const kindMult = KIND_WEIGHT[mem.kind] || 1.0;
       const impMult = 0.8 + 0.4 * (mem.importance || 0.6);
       const lifeMult = recencyAccessMultiplier(mem, nowMs);
-      const score = (rrf * 18 + lexSim * 0.65) * kindMult * impMult * lifeMult + scopeBoost;
+      const score = (rrf * 18 + lexSim * 0.65 + vecBoost) * kindMult * impMult * lifeMult + scopeBoost;
       const matchScore = Math.round(score * 1000) / 1000;
       const scopeTag = priorityScope && mem.scope === priorityScope ? 'project' : (mem.scope === 'global' ? 'global' : 'scoped');
-      const modeTag = fRank ? 'hybrid-match' : 'fuzzy-match';
+      const modeTag = vInfo && !fRank ? 'semantic-vector'
+        : gInfo && !fRank ? `entity-graph-${gInfo.hop}hop`
+        : fRank ? 'hybrid-match' : 'fuzzy-match';
       return {
         ...mem,
         matchScore,
@@ -1037,6 +1282,10 @@ export class MemoryStore {
           cleanId, nextScope, nextTitle, nextContent, nextTags.join(' ')
         );
       }
+      if (existing.title !== nextTitle || existing.content !== nextContent || JSON.stringify(existing.tags) !== tagsJson) {
+        this._stmt('DELETE FROM memory_embeddings WHERE memory_id=?').run(cleanId);
+      }
+      this._syncMemoryEdges(cleanId, { scope: nextScope, title: nextTitle, content: nextContent, tags: nextTags, now });
     });
     this.store.checkpointDeletedData();
     const updated = hydrateRow(this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ?`).get(cleanId));

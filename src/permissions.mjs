@@ -72,6 +72,7 @@ export const TOOL_RISK_CLASS = Object.freeze({
   'ui.open': 'read_only',
   'ui.ask': 'read_only',
   'memory.search': 'read_only',
+  'memory.recall_chats': 'read_only',
   'mcp.list': 'read_only',
   'process.logs': 'read_only',
   'process.stop': 'read_only',
@@ -335,7 +336,7 @@ export function toolTarget(toolName, args = {}) {
   if (toolName === 'agent.adopt') return `${args.workerId || ''}${Array.isArray(args.paths) && args.paths.length ? ` (${args.paths.join(', ')})` : ''}`;
   if (toolName === 'memory.save') return String(args.title || '');
   if (toolName === 'memory.delete') return String(args.id || '');
-  if (toolName === 'memory.search' || toolName === 'task.history') return String(args.query || '');
+  if (toolName === 'memory.search' || toolName === 'memory.recall_chats' || toolName === 'task.history') return String(args.query || '');
   if (toolName === 'artifact.render') {
     if (!args.outputPath) return '@artifacts/';
     const norm = String(args.outputPath).trim().replace(/\\/g, '/');

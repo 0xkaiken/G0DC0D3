@@ -1663,7 +1663,8 @@ async function loadMemorySettings(queryOverride) {
 
     const selectedCount = memoryUiState.selectedIds.size;
     const commandHeader = `
-      ${res.recallStatus?.state === 'degraded' ? '<p class="field-help" role="status">Memory recall is temporarily unavailable. Saved notes remain in your library; the last response may not have used them.</p>' : ''}
+      ${res.recallStatus?.state === 'degraded' ? '<p class="field-help" role="status">Some memory recall is temporarily unavailable. The last response may have used incomplete context.</p>' : ''}
+      ${res.recallStatus?.state === 'indexing' ? '<p class="field-help" role="status">Updating conversation recall in the background. Older chats may take a moment to appear.</p>' : ''}
       <div class="mem-cc-strip">
         <div class="mem-cc-chips" role="group" aria-label="Filter by memory category">
           ${kindDefs.map(([k, label, cnt]) => `<button type="button" class="mem-chip-btn ${memoryUiState.kind === k && memoryUiState.status === 'all' ? 'is-active' : ''}" data-mem-filter-kind="${k}">${escapeHTML(label)} <span>${cnt}</span></button>`).join('')}

@@ -151,6 +151,7 @@ test('every registered tool returns valid evidence on a disposable Git project',
     const savedMem = await call('memory.save', { title: 'Label convention', content: 'Use beta in label.txt', scope: 'project', tags: ['label'] });
     assert.equal(savedMem.ok, true);
     assert.ok((await call('memory.search', { query: 'beta' })).memories.length >= 1);
+    assert.equal((await call('memory.recall_chats', { query: 'beta' })).ok, true);
     assert.equal((await call('memory.delete', { id: savedMem.memory.id })).deleted, true);
     assert.equal((await call('task.todo', { items: [{ id: '1', text: 'Verify label', status: 'done' }] })).done, 1);
     assert.equal((await call('web.fetch', { url: 'http://127.0.0.1/blocked' })).error.code, 'SSRF_BLOCKED');

@@ -1264,8 +1264,9 @@ export class RuntimeOverseerOpsMixin {
       // Wipe persistent memories (including FTS5 shadow index & plaintext memory.md), scheduled jobs/runs,
       // benchmark artifacts, native runtime logs, and both disk + in-memory Dreams & NorthStar state on full Burn Bag wipe.
       await attempt('memory and schedules', () => this.store.transaction(() => {
-        this.store.db.exec('DELETE FROM memories; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;');
+        this.store.db.exec('DELETE FROM memories; DELETE FROM memory_edges; DELETE FROM memory_embeddings; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;');
         if (this.store.hasMemoryFts) this.store.db.exec('DELETE FROM memories_fts');
+        this.store.clearChatRecall();
         this.memory.updateControlPolicy({ pinnedIds: [], mutedIds: [] });
       }));
       await attempt('memory.md', () => fs.rm(join(this.store.dataDir, 'memory.md'), { force: true }));
