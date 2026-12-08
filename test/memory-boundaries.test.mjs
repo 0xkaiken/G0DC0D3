@@ -7,6 +7,7 @@ import path from 'node:path';
 import { Store } from '../src/store.mjs';
 import { MemoryStore } from '../src/memory.mjs';
 import { Broker } from '../src/broker.mjs';
+import { formatPersistentMemoryBlock } from '../src/prompts.mjs';
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'g0d-memory-boundaries-'));
@@ -25,6 +26,15 @@ async function fixture(t) {
   const call = (name, args = {}) => broker.execute(task.id, { id: randomUUID(), name, args }, { epoch: task.epoch });
   return { root, workspace, store, memory, broker, task, call };
 }
+
+test('automatic recall preserves the source chat through prompt formatting', async t => {
+  const { memory, task } = await fixture(t);
+  const saved = memory.saveMemory({ title: 'Widget conventions', content: 'Widgets use a twelve-column grid.',
+    kind: 'convention', sourceTaskId: task.id }).memory;
+  const recalled = memory.relevantForTask(task, { trackAccess: false });
+  assert.equal(recalled.find(m => m.id === saved.id)?.sourceTaskId, task.id);
+  assert.ok(formatPersistentMemoryBlock(recalled).includes(`source chat ${task.id}`));
+});
 
 test('muted memories stay visible to the owner but never reach agent search, including fallback search', async t => {
   const { memory, store, call } = await fixture(t);

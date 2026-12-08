@@ -916,6 +916,7 @@ export class MemoryStore {
       usedChars += header.length + content.length + 2;
       bounded.push({
         id: mem.id,
+        ...(mem.sourceTaskId ? { sourceTaskId: mem.sourceTaskId } : {}),
         scope: mem.scope,
         kind: mem.kind || 'fact',
         importance: mem.importance,
