@@ -660,8 +660,12 @@ $('#privacy-burn-btn')?.addEventListener('click', async () => {
     if (typeof refresh === 'function') await refresh().catch(() => {});
     if (typeof renderOverseerSection === 'function') renderOverseerSection();
     if (typeof renderOverseerEdge === 'function') renderOverseerEdge();
-    settingsFeedback('Session cleared: wiped outbound audit, local learning, refusal patterns & ephemeral browsers.');
-    toast('Session cleared cleanly.');
+    const incomplete = res.burned !== true || res.partial === true;
+    const message = incomplete
+      ? `Cleanup incomplete: ${(res.failures || []).map(f => f.area).join(', ') || 'some session state remains'}. Close active work and retry.`
+      : 'Session cleared: outbound audit, local learning, refusal patterns, and ephemeral browsers.';
+    settingsFeedback(message, incomplete);
+    toast(message);
   } catch (error) {
     settingsFeedback(error.message, true);
     toast(error.message);
@@ -671,15 +675,15 @@ $('#privacy-burn-btn')?.addEventListener('click', async () => {
 });
 $('#privacy-shred-all-btn')?.addEventListener('click', async () => {
   const ok = await confirmModal({
-    title: 'Shred All Data?',
-    message: 'Permanently shreds all saved chats, memories, Dreams, schedules, diagnostic logs, and RAM caches, then compacts SQLite (VACUUM). This cannot be undone.',
-    confirmLabel: 'Shred All Data',
+    title: 'Delete saved data?',
+    message: 'Deletes saved chats, memories, loop state, schedules, diagnostic logs, and caches from this installation. Settings, connections, and workspace files stay. Backups and system snapshots are not erased. This cannot be undone.',
+    confirmLabel: 'Delete Saved Data',
     danger: true,
   });
   if (!ok) return;
   const btn = $('#privacy-shred-all-btn');
   if (btn) btn.disabled = true;
-  settingsFeedback('Shredding all local chats, memories, caches, and logs…');
+  settingsFeedback('Deleting saved chats, memories, caches, and logs…');
   try {
     const res = await api('/api/privacy/burn', { method: 'POST', body: JSON.stringify({ includeTasks: true }) });
     window.G0DConclaveWorkflows?.reset();
@@ -693,8 +697,12 @@ $('#privacy-shred-all-btn')?.addEventListener('click', async () => {
     if (typeof refresh === 'function') await refresh().catch(() => {});
     if (typeof renderOverseerSection === 'function') renderOverseerSection();
     if (typeof renderOverseerEdge === 'function') renderOverseerEdge();
-    settingsFeedback('All local data shredded and database compacted.');
-    toast('All local data permanently shredded.');
+    const incomplete = res.burned !== true || res.partial === true || res.cleared?.tasksSkipped > 0;
+    const message = incomplete
+      ? `Cleanup incomplete: ${(res.failures || []).map(f => f.area).join(', ') || 'some saved data remains'}. Close active work and retry.`
+      : 'Saved activity deleted and database compacted.';
+    settingsFeedback(message, incomplete);
+    toast(message);
   } catch (error) {
     settingsFeedback(error.message, true);
     toast(error.message);

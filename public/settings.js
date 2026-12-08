@@ -459,7 +459,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
             <div class="burn-bag-row">
               <button type="button" class="button button-secondary" id="privacy-scope-save">Save target scope</button>
               <button type="button" class="button button-quiet burn-bag-btn" id="privacy-burn-btn" title="Clear outbound audit log, local learning, refusal patterns, and ephemeral browser profiles (keeps saved chats)">Clear Session</button>
-              <button type="button" class="button button-danger burn-bag-btn" id="privacy-shred-all-btn" title="Permanently shred all chats, memories, dreams, schedules, logs, and RAM caches (cannot be undone)">Shred All Data</button>
+              <button type="button" class="button button-danger burn-bag-btn" id="privacy-shred-all-btn" title="Delete saved chats, memories, loop state, schedules, logs, and caches from this installation">Delete Saved Data</button>
             </div>
           </div>
         </section>

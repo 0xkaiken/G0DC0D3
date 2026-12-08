@@ -670,8 +670,13 @@ export class Store {
     } catch { return false; }
   }
   shredAndCompact() {
-    if (this.closed) return;
-    try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);'); this.mutationVersion += 1; } catch {}
+    if (this.closed) return false;
+    try {
+      const checkpointed = this.checkpointDeletedData();
+      this.db.exec('VACUUM');
+      this.mutationVersion += 1;
+      return this.checkpointDeletedData() && checkpointed;
+    } catch { return false; }
   }
   listScheduledJobs() {
     return this._stmt('SELECT data FROM scheduled_jobs ORDER BY rowid DESC').all().map(safeParse).filter(Boolean);
