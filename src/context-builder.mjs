@@ -1,3 +1,4 @@
+import { isToolUnconditionallyDenied } from './permissions.mjs';
 import { activeHistory } from './conversation-controls.mjs';
 import { taskTools } from './broker.mjs';
 import { learningContext } from './learning.mjs';
@@ -459,7 +460,7 @@ export function retainFollowupsForContext(task, history = []) {
 }
 
 /** Byte-bounded observable context with dynamic model-window scaling and watermark folding. */
-export function buildContext({ task, history, files, snapshotHash, learning, memories = [], unifiedContext = null, transparency = null, provider = null, byteLimit = resolveContextByteLimit(provider, task), totalHistoryCount = history.length, hasEnabledMcpServers = true }) {
+export function buildContext({ task, history, files, snapshotHash, learning, memories = [], unifiedContext = null, transparency = null, provider = null, byteLimit = resolveContextByteLimit(provider, task), totalHistoryCount = history.length, hasEnabledMcpServers = true, permissionRules = task.permissionRules }) {
   history = activeHistory(task, history);
   const compactedBeforeSeq = Number.isInteger(task?.workingSummary?.compactedBeforeSeq) && task.workingSummary.compactedBeforeSeq > 0
     ? task.workingSummary.compactedBeforeSeq
@@ -592,6 +593,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   const effort = normalizeEffort(task.effort);
   const isCleanSlate = normalizeContextMode(task?.contextMode) === 'clean';
   const rawAdvertisedTools = taskTools(task)
+    .filter(t => !isToolUnconditionallyDenied(permissionRules, t.name))
     .filter(t => hasEnabledMcpServers || (t.name !== 'mcp.list' && t.name !== 'mcp.call'))
     .filter(t => !isCleanSlate || !t.name.startsWith('memory.'))
     .filter(t => !(effort === 'fast' && task.workspaceKind === 'conversation' && !task.sourcePath && (t.name === 'task.todo' || t.name === 'agent.spawn' || t.name === 'agent.message' || t.name === 'agent.wait' || t.name === 'agent.adopt')))

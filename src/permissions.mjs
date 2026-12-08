@@ -498,6 +498,23 @@ function matchSemanticHardDeny(command, depth = 0) {
 }
 
 /** Last-match-wins evaluation of permission rules. Unknown tools fail closed (deny). */
+// Advertisement only: execution still checks the actual arguments at dispatch.
+// Rules are last-match-wins. A later conditional allow/ask may make a tool usable,
+// so only hide it when an unconditional deny covers every possible argument.
+export function isToolUnconditionallyDenied(rules, toolName) {
+  if (!Array.isArray(rules)) return false;
+  for (let i = rules.length - 1; i >= 0; i--) {
+    const rule = rules[i];
+    if (!rule || typeof rule.tool !== 'string' || !VALID_ACTIONS.has(rule.action) || !globMatch(rule.tool, toolName)) continue;
+    if (rule.argsHash !== undefined || (rule.pattern !== undefined && rule.pattern !== '')) {
+      if (rule.action !== 'deny') return false;
+      continue;
+    }
+    return rule.action === 'deny';
+  }
+  return false;
+}
+
 export function evaluatePermission(rules, toolName, args = {}) {
   const target = toolTarget(toolName, args);
   const riskClass = toolRiskClass(toolName);

@@ -471,6 +471,7 @@ export class Runtime {
   }
   _buildDispatchContext(id, { task, snapshot, provider, trackMemoryAccess = false } = {}) {
     let context = buildContext({
+      permissionRules: this._effectivePermissionRules(task),
       task: { ...task, calls: task.calls + 1, ...(this.getPrivacy().settings.ephemeralSession ? { contextMode: 'clean' } : {}) },
       provider,
       history: this.getRecentEvents(id, 120),
