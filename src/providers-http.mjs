@@ -1140,6 +1140,7 @@ export class HttpProvider {
     const choice = { id, label, model, maxOutputTokens: initialTokens, maxOutputTokensCeiling: limit,
       supportsReasoning: Boolean(supportsReasoning),
       supportsFunctionCalling: Boolean(supportsFunctionCalling),
+      contextWindow: modelMetadata?.contextWindow || (model === this.model ? this.contextWindow : null),
       protocol: this.protocol, baseUrl: this.baseUrl, tier: this.tier, inferenceStack: this.inferenceStack, remoteInference: model === this.model && this.remoteInference || modelMetadata?.remoteInference === true, available: this.available, kind: 'catalog', directChat: true, modelMetadata,
       capabilities: { tools: Boolean(supportsFunctionCalling), outputTokens: Object.freeze({ initial: initialTokens, max: limit }), reasoning: Boolean(supportsReasoning) } };
     choice.draft = (messages, signal, draftLimit = 4096, parameters = {}, opts = {}) => {
@@ -1162,7 +1163,7 @@ export class HttpProvider {
       const contMessages = [...msgs, { role: 'assistant', content: partialText }, { role: 'user', content: AUTO_CONTINUE_PROMPT }];
       const boosted = Math.min(choice.maxOutputTokensCeiling || 65536, Math.max(choice.maxOutputTokens * 2, 32768));
       const reasoningEffort = catalogReasoningEffort(choice.supportsReasoning, context.task?.effort, opts.requestProfile?.reasoningCap);
-      return this.plainChat({ ...choice, maxOutputTokens: boosted }, contMessages, signal, context.task.generation, { ...opts, ...(reasoningEffort ? { reasoningEffort } : {}) });
+      return this.plainChat({ ...choice, maxOutputTokens: boosted }, contMessages, signal, context.task.generation, { ...opts, taskId: context.task?.id, taskEffort: context.task?.effort || 'medium', ...(reasoningEffort ? { reasoningEffort } : {}) });
     };
     choice.proposePatch = (input, opts) => this.proposePatch(input, opts, choice);
     choice.turn = (context, opts = {}) => this.catalogChat(choice, context, opts.signal, opts);
@@ -1209,7 +1210,7 @@ export class HttpProvider {
     }
     const injected = applyMessageInjections(msgs, context.task?.fixtureId ? null : context.transparency, { allowAssistantPrefill: true });
     const reasoningEffort = catalogReasoningEffort(choice.supportsReasoning, effort, reasoningCap);
-    return this.plainChat(effectiveChoice, injected.messages, signal, context.task.generation, { ...opts, ...(tools ? { tools, aliases } : {}), ...(reasoningEffort ? { reasoningEffort } : {}), ...(injected.rawPrefill ? { prefill: injected } : {}) });
+    return this.plainChat(effectiveChoice, injected.messages, signal, context.task.generation, { ...opts, taskId: context.task?.id, taskEffort: effort, ...(tools ? { tools, aliases } : {}), ...(reasoningEffort ? { reasoningEffort } : {}), ...(injected.rawPrefill ? { prefill: injected } : {}) });
   }
   async plainChat(choice, messages, signal, input = {}, opts = {}) {
     signal = withPolicySignal(signal, opts.policySignal);
@@ -1288,18 +1289,21 @@ export class HttpProvider {
       } : {}),
       ...(wantsStream ? { stream: true, stream_options: { include_usage: true } } : {})
     };
+    const contextWindow = choice.contextWindow || choice.modelMetadata?.contextWindow;
+    if (contextWindow) clampMaxTokensToContextWindow(body, contextWindow, 'openai-chat');
+    if (choice.tier === 'local' && opts.taskEffort) {
+      applyReasoningPolicy(choice, body, { effort: opts.taskEffort, reasoningCap: opts.requestProfile?.reasoningCap });
+    }
     const { zdrFlags } = applyZdrRequestPolicy(choice, body, privacy);
     const catalogEndpoint = this.baseUrl + '/chat/completions';
-    const requestSnapshot = buildRedactedOutboundSnapshot({
-      endpoint: catalogEndpoint,
-      headers,
-      body,
-      providerId: choice.id,
-      protocol: choice.protocol,
-      taskId: opts?.taskId || null,
-      extraSecrets: secretList,
-    });
-    opts.onOutbound?.({ providerId: choice.id, host: extractHost(choice.baseUrl), protocol: choice.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false, taskId: opts?.taskId || null, requestSnapshot });
+    const recordRequest = (requestBody, reason) => {
+      const requestSnapshot = buildRedactedOutboundSnapshot({ endpoint: catalogEndpoint, headers, body: requestBody,
+        providerId: choice.id, protocol: choice.protocol, taskId: opts.taskId || null, extraSecrets: secretList });
+      opts.onOutbound?.({ providerId: choice.id, host: extractHost(choice.baseUrl), protocol: choice.protocol,
+        zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false,
+        taskId: opts.taskId || null, ...(reason ? { reason } : {}), requestSnapshot });
+    };
+    recordRequest(body);
     const reqTimeout = AbortSignal.timeout(Number.isFinite(opts.turnTimeoutMs) && opts.turnTimeoutMs > 0 ? Math.max(this.timeoutMs, opts.turnTimeoutMs) : this.timeoutMs);
     const reqSignal = (signal && typeof signal === 'object' && 'aborted' in signal) ? AbortSignal.any([signal, reqTimeout]) : reqTimeout;
     let res = await fetch(catalogEndpoint, {
@@ -1312,7 +1316,7 @@ export class HttpProvider {
     let prefillUsed = opts.prefill || null;
     let toolsActiveForParse = activeTools;
     let currentBody = body;
-    if (res.status === 400 && (currentBody.reasoning_effort || currentBody.stream_options || prefillUsed?.rawPrefill || hasIncompatibleSamplingParams(choice.model, choice.protocol || this.protocol, currentBody))) {
+    if (res.status === 400 && (hasReasoningPolicy(currentBody) || currentBody.stream_options || prefillUsed?.rawPrefill || hasIncompatibleSamplingParams(choice.model, choice.protocol || this.protocol, currentBody))) {
       res.body?.cancel?.().catch(() => {});
       let nextMsgs = [...outgoingMessages];
       if (prefillUsed?.rawPrefill && nextMsgs.length && nextMsgs[nextMsgs.length - 1]?.role === 'assistant') {
@@ -1320,10 +1324,11 @@ export class HttpProvider {
         prefillUsed = null;
       }
       const step1 = sanitizeSamplingParams(choice.model, choice.protocol || this.protocol, { ...currentBody, messages: nextMsgs });
-      delete step1.reasoning_effort;
+      stripReasoningPolicy(step1);
       delete step1.stream_options;
       currentBody = step1;
-      res = await fetch(this.baseUrl + '/chat/completions', {
+      recordRequest(currentBody, 'Compatibility retry: optional controls or tools removed after HTTP 400.');
+      res = await fetch(catalogEndpoint, {
         method: 'POST', redirect: 'error', signal: reqSignal, headers,
         body: JSON.stringify(currentBody),
       });
@@ -1333,10 +1338,11 @@ export class HttpProvider {
     if (res.status === 400 && hasOptionalSamplingParams(currentBody)) {
       res.body?.cancel?.().catch(() => {});
       const step1b = stripOptionalSamplingParams(currentBody);
-      delete step1b.reasoning_effort;
+      stripReasoningPolicy(step1b);
       delete step1b.stream_options;
       currentBody = step1b;
-      res = await fetch(this.baseUrl + '/chat/completions', {
+      recordRequest(currentBody, 'Compatibility retry: optional controls or tools removed after HTTP 400.');
+      res = await fetch(catalogEndpoint, {
         method: 'POST', redirect: 'error', signal: reqSignal, headers,
         body: JSON.stringify(currentBody),
       });
@@ -1348,7 +1354,8 @@ export class HttpProvider {
       delete step2.tools;
       toolsActiveForParse = null;
       currentBody = step2;
-      res = await fetch(this.baseUrl + '/chat/completions', {
+      recordRequest(currentBody, 'Compatibility retry: optional controls or tools removed after HTTP 400.');
+      res = await fetch(catalogEndpoint, {
         method: 'POST', redirect: 'error', signal: reqSignal, headers,
         body: JSON.stringify(currentBody),
       });

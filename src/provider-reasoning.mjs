@@ -33,7 +33,7 @@ export function stripReasoningPolicy(body) {
 
 export function applyReasoningPolicy(provider, body, { effort, reasoningCap, allowThinking = true } = {}) {
   const model = String(provider.model || '');
-  const supportsReasoning = Boolean(provider.modelMetadata?.supportsReasoning)
+  const supportsReasoning = Boolean(provider.modelMetadata?.supportsReasoning || provider.supportsReasoning)
     || /(?:o1|o3|o4|gpt-[56]|gpt-oss|claude[-_.]?(?:(?:opus|sonnet|haiku|fable|mythos)[-_.]?)?(?:3[.-]7|[45]|preview)|gemini[-_.]?(?:2\.5|3|4)|glm[-_.]?5|qwen[-_.]?[34]|gemma[-_.]?4|kimi[-_.]?k2|deepseek[-_.]?(?:r1|v4)|qwq|thinking|reasoning)/i.test(model);
   if (!supportsReasoning) return;
   const effective = cappedEffort(effort, reasoningCap);

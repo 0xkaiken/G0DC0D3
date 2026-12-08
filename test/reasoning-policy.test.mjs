@@ -184,3 +184,22 @@ for (const status of [401, 429]) test(`reasoning compatibility does not retry HT
   await provider.continueTurn(context('high'), 'Partial.');
   assert.equal(bodies.length, 2);
 });
+
+test('local catalog turns preserve server dialect, final output clamp and retry audit', async t => {
+  const { provider, bodies } = await fixture(t, { model: 'Qwen4-8B', tier: 'local', inferenceStack: 'vllm', contextWindow: 8192, reject: body => body.thinking_token_budget !== undefined });
+  const choice = provider.catalogChoice({ id: 'catalog-local', model: provider.model, limit: 65536, supportsReasoning: true });
+  const outbound = [];
+  const ctx = context('max'); ctx.task.id = 'synthetic-catalog-task';
+  for (const continued of [false, true]) {
+    const opts = { onOutbound: event => outbound.push(event), requestProfile: { reasoningCap: 'low' } };
+    const result = continued ? await choice.continueChat(ctx, 'Partial.', undefined, opts) : await choice.turn(ctx, opts);
+    assert.equal(result.type, 'message');
+  }
+  assert.equal(bodies.length, 4);
+  assert.deepEqual(bodies.map(b => b.thinking_token_budget), [0, undefined, 0, undefined]);
+  assert.ok(bodies.every(b => b.max_tokens < 8192));
+  assert.equal(outbound.length, 4);
+  assert.ok(outbound.every(e => e.taskId === ctx.task.id));
+  assert.match(outbound.at(-1).reason, /Compatibility retry/);
+  assert.equal(outbound.at(-1).requestSnapshot.body.thinking_token_budget, undefined);
+});
