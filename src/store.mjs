@@ -398,6 +398,163 @@ export class Store {
     }
     return { ok: true, events, nextAfterSeq: events.at(-1)?.seq ?? afterSeq, hasMore: rows.length > events.length, truncated: rows.length > events.length || events.some(event => event.truncated), excludedRetrievalTraffic: true };
   }
+  searchPastConversations({ query = '', excludeTaskId = null, limit = 6, maxExcerptChars = 360 } = {}) {
+    const cap = Math.max(1, Math.min(12, Math.trunc(Number(limit) || 6)));
+    const excerptCap = Math.max(120, Math.min(800, Math.trunc(Number(maxExcerptChars) || 360)));
+    const STOP = new Set([
+      'the', 'and', 'for', 'that', 'this', 'with', 'from', 'have', 'your', 'about', 'what', 'when',
+      'where', 'which', 'would', 'could', 'should', 'just', 'into', 'more', 'some', 'than', 'then',
+      'them', 'they', 'were', 'been', 'will', 'make', 'like', 'also', 'only', 'very', 'please',
+      'help', 'can', 'you', 'our', 'are', 'not', 'but', 'how', 'why', 'who', 'all', 'any', 'its',
+      'out', 'use', 'did', 'does', 'was', 'has', 'had', 'get', 'got', 'now', 'see', 'try', 'let',
+    ]);
+    const rawTokens = String(query || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_/-]+/g, ' ')
+      .split(/\s+/)
+      .filter(w => w.length >= 3 && !STOP.has(w));
+    const tokens = [...new Set(rawTokens)].slice(0, 12);
+    const summaries = this.listTaskSummaries();
+    const eligible = new Map();
+    for (const s of summaries) {
+      if (!s || !s.id || s.id === excludeTaskId || s.fixtureId || s.crewMember || s.contextMode === 'clean') continue;
+      eligible.set(s.id, s);
+    }
+    if (!eligible.size) return [];
+
+    const nowMs = Date.now();
+    const formatAge = iso => {
+      const ms = Date.parse(iso || '');
+      if (!Number.isFinite(ms)) return '';
+      const diffMin = Math.max(0, Math.round((nowMs - ms) / 60000));
+      if (diffMin < 60) return diffMin <= 1 ? 'just now' : `${diffMin}m ago`;
+      const diffHr = Math.round(diffMin / 60);
+      if (diffHr < 24) return `${diffHr}h ago`;
+      const diffDay = Math.round(diffHr / 24);
+      return diffDay === 1 ? 'yesterday' : `${diffDay}d ago`;
+    };
+    const extractSummaryText = s => {
+      if (typeof s.workingSummary === 'string') return s.workingSummary;
+      const sem = s.workingSummary?.semantic;
+      if (!sem || typeof sem !== 'object') return s.workingSummary?.summary || '';
+      const parts = [];
+      if (typeof sem.goalAndState === 'string' && sem.goalAndState.trim()) parts.push(sem.goalAndState.trim());
+      if (Array.isArray(sem.decisions) && sem.decisions.length) parts.push(`Decisions: ${sem.decisions.slice(0, 3).join('; ')}`);
+      return parts.join(' · ');
+    };
+    const scoreField = (text, weight) => {
+      if (!text || !tokens.length) return 0;
+      const hay = String(text).toLowerCase();
+      let hits = 0;
+      for (const tok of tokens) {
+        if (hay.includes(tok)) hits += 1;
+      }
+      if (!hits) return 0;
+      return weight * (hits / Math.sqrt(tokens.length));
+    };
+
+    // Fast SQLite scan over recent model.response & user.message events across past chats
+    // so keywords buried inside past replies (not in title/objective) still surface cleanly.
+    const eventHitsByTask = new Map();
+    if (tokens.length) {
+      const probeTokens = [...tokens].sort((a, b) => b.length - a.length).slice(0, 3);
+      for (const tok of probeTokens) {
+        try {
+          const rows = this._stmt(`
+            SELECT task_id, type, data FROM (
+              SELECT id, task_id, type, data FROM events
+              WHERE type IN ('model.response', 'user.message')
+              ORDER BY id DESC LIMIT 1500
+            )
+            WHERE instr(lower(data), ?) > 0
+            LIMIT 45
+          `).all(tok);
+          for (const row of rows) {
+            if (!eligible.has(row.task_id)) continue;
+            let text = '';
+            try {
+              const ev = JSON.parse(row.data);
+              if (row.type === 'model.response') {
+                if (ev?.data?.superseded) continue;
+                text = String(ev?.data?.response?.text || '');
+              } else {
+                text = String(ev?.data?.message || '');
+              }
+            } catch { continue; }
+            const clean = text.replace(/\s+/g, ' ').trim();
+            if (!clean) continue;
+            const prev = eventHitsByTask.get(row.task_id) || { hits: 0, snippet: '' };
+            prev.hits += 1;
+            if (!prev.snippet) {
+              const idx = clean.toLowerCase().indexOf(tok);
+              const start = idx > 60 ? Math.max(0, idx - 60) : 0;
+              prev.snippet = (start > 0 ? '…' : '') + clean.slice(start, start + excerptCap);
+            }
+            eventHitsByTask.set(row.task_id, prev);
+          }
+        } catch {}
+      }
+    }
+
+    const scored = [];
+    for (const [id, s] of eligible) {
+      const title = typeof s.title === 'string' ? s.title.trim() : '';
+      const objective = typeof s.objective === 'string' ? s.objective.replace(/\s+/g, ' ').trim() : '';
+      const digest = extractSummaryText(s).replace(/\s+/g, ' ').trim();
+      const project = s.sourcePath ? (String(s.sourcePath).split(/[\\/]+/).filter(Boolean).pop() || '') : '';
+      const followupText = Array.isArray(s.followups)
+        ? s.followups.slice(-5).map(f => String(f?.message || '')).join(' ')
+        : '';
+      const evHit = eventHitsByTask.get(id);
+      let score = 0;
+      if (tokens.length) {
+        score += scoreField(title, 3.2);
+        score += scoreField(digest, 2.5);
+        score += scoreField(objective, 2.2);
+        score += scoreField(followupText, 1.8);
+        score += scoreField(project, 1.6);
+        if (evHit) score += Math.min(3.5, evHit.hits * 1.15);
+        if (score <= 0) continue;
+      } else {
+        score = 1;
+      }
+      const ts = Date.parse(s.lastMessageAt || s.updatedAt || s.createdAt || '');
+      const ageDays = Number.isFinite(ts) ? Math.max(0, (nowMs - ts) / 86400000) : 30;
+      const recency = 1 + (0.35 / (1 + ageDays / 14));
+      scored.push({
+        id,
+        title: (title || objective || 'Untitled chat').slice(0, 90),
+        age: formatAge(s.lastMessageAt || s.updatedAt || s.createdAt),
+        project,
+        score: Math.round(score * recency * 1000) / 1000,
+        objective: objective.slice(0, 200),
+        digest: digest.slice(0, 320),
+        matchedSnippet: evHit?.snippet || '',
+      });
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    const top = scored.slice(0, cap);
+    return top.map(item => {
+      let excerpt = item.matchedSnippet;
+      if (!excerpt) {
+        try {
+          const reply = this.latestModelResponse(item.id);
+          const replyText = String(reply?.text || '').replace(/\s+/g, ' ').trim();
+          if (replyText) excerpt = replyText.slice(0, excerptCap);
+        } catch {}
+      }
+      return {
+        id: item.id,
+        title: item.title,
+        age: item.age,
+        ...(item.project ? { project: item.project } : {}),
+        score: item.score,
+        ...(item.digest ? { digest: item.digest } : (item.objective ? { digest: item.objective } : {})),
+        ...(excerpt ? { excerpt: excerpt.slice(0, excerptCap) } : {}),
+      };
+    });
+  }
   getOperation(id) { return parse(this._stmt('SELECT data FROM operations WHERE id=?').get(id)); }
   getCrew(id) { return parse(this._stmt('SELECT data FROM crews WHERE id=?').get(id)); }
   latestCrew(parentId) { return parse(this._stmt('SELECT data FROM crews WHERE parent_id=? ORDER BY rowid DESC LIMIT 1').get(parentId)); }

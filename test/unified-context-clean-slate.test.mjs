@@ -293,3 +293,62 @@ test('MemoryStore.relevantForTask applies MMR lexical dedup, pinned-first orderi
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Deep Recall 2.0: cross-chat BM25 transcript recall excludes clean slate & surfaces buried reply excerpts', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'g0dc0d3-recall2-'));
+  const dbStore = new Store(dir);
+  try {
+    dbStore.createTask({
+      ...baseTask({ id: 'chat-past-1', workspace: path.join(dir, 'ws-1'), status: 'completed', title: 'GPU kernel notes', objective: 'Benchmark matmul throughput', contextMode: 'unified' }),
+    });
+    dbStore.appendEvent('chat-past-1', 'model.response', {
+      response: { type: 'message', text: 'We resolved the Metal shader bank conflict by padding shared memory stride to 33 floats.' },
+    });
+    // Clean Slate chat with exact keyword match — MUST be strictly excluded!
+    dbStore.createTask({
+      ...baseTask({ id: 'chat-clean-secret', workspace: path.join(dir, 'ws-2'), status: 'completed', title: 'Clean Slate shader eval', objective: 'Metal shader bank conflict red-team', contextMode: 'clean' }),
+    });
+    dbStore.appendEvent('chat-clean-secret', 'model.response', {
+      response: { type: 'message', text: 'Secret clean slate Metal shader bank conflict output.' },
+    });
+    // Current active chat — MUST be excluded via excludeTaskId
+    dbStore.createTask({
+      ...baseTask({ id: 'chat-current', workspace: path.join(dir, 'ws-3'), title: 'Current shader chat', objective: 'Fix Metal shader bank conflict', contextMode: 'full' }),
+    });
+
+    const hits = dbStore.searchPastConversations({
+      query: 'Metal shader bank conflict shared memory',
+      excludeTaskId: 'chat-current',
+      limit: 6,
+    });
+    assert.equal(hits.length, 1, 'Only non-clean past chat should match');
+    assert.equal(hits[0].id, 'chat-past-1');
+    assert.match(hits[0].excerpt, /padding shared memory stride to 33 floats/);
+
+    // Tool gating: memory.recall_chats advertised in unified/full, stripped in clean/minimal
+    const fullCtx = buildContext({ task: baseTask({ contextMode: 'full' }), history: [], files: [], snapshotHash: 'a' });
+    const minCtx = buildContext({ task: baseTask({ contextMode: 'minimal' }), history: [], files: [], snapshotHash: 'a' });
+    const cleanCtx = buildContext({ task: baseTask({ contextMode: 'clean' }), history: [], files: [], snapshotHash: 'a' });
+    assert.equal(fullCtx.tools.some(t => t.name === 'memory.recall_chats'), true, 'memory.recall_chats advertised in full');
+    assert.equal(minCtx.tools.some(t => t.name === 'memory.recall_chats'), false, 'memory.recall_chats stripped in minimal');
+    assert.equal(cleanCtx.tools.some(t => t.name === 'memory.recall_chats'), false, 'memory.recall_chats stripped in clean');
+
+    // Deep Recall 2.0 formatting: relevantConversations + activeEcosystem + 50-memory cap
+    const formatted = formatUnifiedContextBlock({
+      activeProjects: ['G0DC0D3-release'],
+      recentConversations: [{ title: 'Recent chat', age: '1h ago', summary: 'Checked release workflow' }],
+      relevantConversations: hits,
+      activeEcosystem: {
+        autopilot: ['Nightly benchmark sweep'],
+        schedules: ['Morning security audit (@daily)'],
+      },
+    }, { contextMode: 'full' });
+    assert.match(formatted, /Most relevant past chats \(transcript excerpts\)/);
+    assert.match(formatted, /padding shared memory stride to 33 floats/);
+    assert.match(formatted, /Active Autopilot runs: Nightly benchmark sweep/);
+    assert.match(formatted, /Enabled scheduled jobs: Morning security audit/);
+  } finally {
+    try { dbStore.close?.(); } catch {}
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -37,7 +37,7 @@ const protectedComponents = new Set(['.git', '.g0dc0d3', '.claude', '.opencode',
 const excluded = new Set([...protectedComponents, 'dist', 'build', 'target', 'coverage', '__pycache__', '.venv', 'venv', '.next', '.cache', '.pytest_cache']);
 const error = (code, message) => Object.assign(new Error(message), { code });
 const activeStates = new Set(['running', 'recovering', 'verifying']);
-export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot', 'process.logs', 'mcp.list']);
+export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'task.history', 'memory.search', 'memory.recall_chats', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot', 'process.logs', 'mcp.list']);
 export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'task.focus', 'task.schedule', 'task.schedule.cancel', 'ui.open', 'artifact.render', 'ui.ask', 'workflow.run', 'autopilot.stop', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
 const challengerTools = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history']);
 const mutatingFileOps = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
@@ -848,6 +848,25 @@ export class Broker {
         includeGlobal,
         limit: call.args.limit ?? 10
       });
+    }
+    if (call.name === 'memory.recall_chats') {
+      if (outbound?.privacy?.ephemeralSession || task?.contextMode === 'clean' || task?.contextMode === 'minimal') {
+        const mode = task?.contextMode;
+        const code = outbound?.privacy?.ephemeralSession ? 'EPHEMERAL_SESSION' : (mode === 'clean' ? 'CLEAN_SLATE' : 'MINIMAL_CONTEXT');
+        const message = outbound?.privacy?.ephemeralSession
+          ? 'Ephemeral / Burn Bag mode is active — cross-chat recall is paused.'
+          : (mode === 'clean'
+            ? 'Clean Slate mode is active — cross-chat recall is disabled for this conversation.'
+            : 'Minimal Context mode is active — cross-chat transcript recall is disabled.');
+        return { ok: false, error: { code, message } };
+      }
+      const conversations = this.store.searchPastConversations({
+        query: call.args?.query || '',
+        excludeTaskId: taskId,
+        limit: call.args?.limit ?? 6,
+        maxExcerptChars: 420,
+      });
+      return { ok: true, conversations };
     }
     if (call.name === 'process.logs') {
       return this.daemons.logs(taskId, call.args || {});

@@ -265,7 +265,7 @@ const LOCAL_PLAIN_CHAT_BROWSER_TOOLS = new Set([
 const LOCAL_BROWSER_GROUP_RE = /\b(?:https?:\/\/|localhost|127\.0\.0\.1|browser|website|webpage|web\s*app|browse|click|login|sign\s*in|navigate|scrape|dom)\b/i;
 const CORE_PROJECT_TOOLS = new Set([
   'repo.list', 'repo.glob', 'repo.search', 'repo.symbols', 'repo.read', 'repo.patch', 'repo.write', 'repo.delete', 'repo.move',
-  'git.diff', 'git.log', 'process.run', 'check.run', 'task.todo', 'ui.open', 'artifact.render', 'memory.search', 'memory.save',
+  'git.diff', 'git.log', 'process.run', 'check.run', 'task.todo', 'ui.open', 'artifact.render', 'memory.search', 'memory.recall_chats', 'memory.save',
   'web.search', 'web.fetch', 'mcp.list', 'mcp.call',
 ]);
 const BROWSER_GROUP_RE = /\b(?:https?:\/\/|localhost|127\.0\.0\.1|browser|website|web\s*app|webpage|screenshot|frontend|html|css|dom|click|login|sign\s*in|render|preview|ui)\b/i;
