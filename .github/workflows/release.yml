@@ -14,6 +14,10 @@ on:
         description: 'Mark GitHub Release as prerelease'
         type: boolean
         default: false
+      allow_unsigned_macos:
+        description: 'Allow ad-hoc macOS .dmg when Apple Developer ID secrets are not configured (short-term fallback)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -110,9 +114,10 @@ jobs:
           fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
 
-      - name: Import Apple Developer ID certificate (fail-closed for releases)
+      - name: Import Apple Developer ID certificate (fail-closed unless explicitly opted out)
         id: cert
         env:
+          ALLOW_UNSIGNED: ${{ inputs.allow_unsigned_macos == true && '1' || '0' }}
           CERT_B64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           CERT_PASS: ${{ secrets.MACOS_CERT_PASSWORD }}
           SIGN_ID: ${{ secrets.MACOS_SIGN_IDENTITY }}
@@ -121,12 +126,26 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
+          missing_cert=0
+          missing_notary=0
           if [ -z "$CERT_B64" ] || [ -z "$CERT_PASS" ] || [ -z "$SIGN_ID" ]; then
-            echo "ERROR: Missing required macOS Developer ID signing secrets (MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD, MACOS_SIGN_IDENTITY). Refusing to publish an ad-hoc build." >&2
-            exit 1
+            missing_cert=1
           fi
           if [ -z "$APPLE_ID" ] || [ -z "$APPLE_TEAM_ID" ] || [ -z "$APPLE_APP_PASSWORD" ]; then
-            echo "ERROR: Missing required Apple notarization secrets (APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD). Refusing to publish an unnotarized build." >&2
+            missing_notary=1
+          fi
+          if [ "$missing_cert" = "1" ] || [ "$missing_notary" = "1" ]; then
+            if [ "$ALLOW_UNSIGNED" = "1" ]; then
+              echo "::warning::Apple Developer ID signing/notarization secrets not configured; proceeding with ad-hoc macOS build because allow_unsigned_macos=true."
+              echo "sign_identity=-" >> "$GITHUB_OUTPUT"
+              echo "require_signed=0" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$missing_cert" = "1" ]; then
+              echo "ERROR: Missing required macOS Developer ID signing secrets (MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD, MACOS_SIGN_IDENTITY). Refusing to publish an ad-hoc build." >&2
+            else
+              echo "ERROR: Missing required Apple notarization secrets (APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD). Refusing to publish an unnotarized build." >&2
+            fi
             exit 1
           fi
           kp="${KEYCHAIN_PASS:-ephemeral-release-keychain}"
@@ -141,13 +160,14 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$kp" "$keychain"
           rm -f "$cert_file"
           echo "sign_identity=$SIGN_ID" >> "$GITHUB_OUTPUT"
+          echo "require_signed=1" >> "$GITHUB_OUTPUT"
 
       - name: Build self-contained macOS .dmg
         env:
           G0D_VERSION: ${{ steps.meta.outputs.version }}
           G0D_ARCH: ${{ matrix.arch }}
           G0D_CODESIGN_IDENTITY: ${{ steps.cert.outputs.sign_identity }}
-          G0D_REQUIRE_SIGNED_RELEASE: '1'
+          G0D_REQUIRE_SIGNED_RELEASE: ${{ steps.cert.outputs.require_signed }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
