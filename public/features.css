@@ -650,3 +650,20 @@ svg.model-brand-icon.is-stroke {
 #task-content {
   overflow-anchor: none;
 }
+/* One Loops workspace; existing editors keep their own controls and drafts. */
+.loops-disclosure > summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 8px 0; }
+.loops-disclosure[open] > summary { margin-bottom: 12px; }
+.loops-workflow-editor, #loops-schedule-editor { display: grid; gap: 18px; min-width: 0; }
+.loops-workflow-editor h3 { margin: 0; }
+.loops-view .loops-item strong, .loops-view .loops-item-meta { overflow-wrap: anywhere; }
+.loops-view .loops-item-head > div { min-width: 0; }
+.loops-view .loops-controls-row input { max-width: 110px; }
+.loops-view .loops-item-actions { flex-wrap: wrap; }
+.loops-view #loops-steer-form { display: grid; gap: 10px; }
+.loops-view #loops-steer-form button { justify-self: start; }
+@media (max-width: 600px) {
+  .loops-view { padding: 20px 12px 48px; }
+  .loops-launcher .loops-controls-row { align-items: flex-start; }
+  .loops-view .loops-item-head { flex-direction: column; }
+  .loops-view .ns-step-grid, .loops-view .sched-form-grid { grid-template-columns: 1fr; }
+}

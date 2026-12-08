@@ -9,6 +9,7 @@ import {
   recommendLocalDreamModels,
 } from '../dream.mjs';
 import { updateLocalInferenceSettings } from '../local-inference-policy.mjs';
+import { listLoopRuns, controlLoop, pauseAllLoops } from '../loop-controls.mjs';
 
 async function pathExists(p, executable = false) {
   try {
@@ -119,18 +120,18 @@ export async function handleLoopsRoutes({
       + (nsSummary.running || 0)
       + (schedSummary.running || 0)
       + (autopilotSummary.running || 0);
+    const lists = { dreams: dreams.listDreams(), schedules: runtime.listScheduledJobs(),
+      northstar: northStar.listRuns(), autopilots: autopilot?.listTasks?.() || [] };
     send(res, 200, {
-      dreams: dreams.listDreams(),
+      ...lists,
+      runs: listLoopRuns(lists),
       dreamSummary,
       presets: DREAM_PRESETS,
-      schedules: runtime.listScheduledJobs(),
       schedulesSummary: schedSummary,
-      northstar: northStar.listRuns(),
       northstarSummary: nsSummary,
       twin: twin.getState(),
-      autopilots: autopilot?.listTasks?.() || [],
       autopilotSummary,
-      autopilotSettings: autopilot?.getSettings?.() || { defaultUseTwin: false, defaultDurationMinutes: 120 },
+      autopilotSettings: autopilot?.getSettings?.() || { defaultUseTwin: false, defaultDurationMinutes: 30 },
       activeCount,
       unreadReports: dreamSummary.unreadReports || 0,
       serverTime: new Date().toISOString(),
@@ -142,44 +143,44 @@ export async function handleLoopsRoutes({
     send(res, 200, {
       autopilots: autopilot?.listTasks?.() || [],
       summary: autopilot?.summary?.() || { running: 0, total: 0 },
-      settings: autopilot?.getSettings?.() || { defaultUseTwin: false, defaultDurationMinutes: 120 },
+      settings: autopilot?.getSettings?.() || { defaultUseTwin: false, defaultDurationMinutes: 30 },
     });
     return true;
   }
 
   if (req.method === 'GET' && url.pathname === '/api/autopilot/settings') {
-    send(res, 200, { settings: autopilot?.getSettings?.() || { defaultUseTwin: false, defaultDurationMinutes: 120 } });
+    send(res, 200, { settings: autopilot?.getSettings?.() || { defaultUseTwin: false, defaultDurationMinutes: 30 } });
     return true;
   }
 
   if (req.method === 'PATCH' && url.pathname === '/api/autopilot/settings') {
     const body = await readBody(req);
-    const settings = autopilot?.updateSettings?.(body) || { defaultUseTwin: false, defaultDurationMinutes: 120 };
+    const settings = autopilot?.updateSettings?.(body) || { defaultUseTwin: false, defaultDurationMinutes: 30 };
     send(res, 200, { settings });
     return true;
   }
 
   if (req.method === 'POST' && url.pathname === '/api/loops/pause-all') {
     await readBody(req);
-    const pausedDreams = await dreams.pauseAll('Paused via Loops kill switch');
-    const pausedAutopilots = autopilot?.pauseAll?.('Paused via Loops kill switch') || [];
-    const pausedNorthStar = [];
-    for (const run of northStar.listRuns()) {
-      if (run.status === 'running') {
-        try {
-          await northStar.pauseRun(run.id, 'Paused via Loops kill switch');
-          pausedNorthStar.push(run.id);
-        } catch {}
-      }
-    }
+    const result = await pauseAllLoops({ runtime, autopilot, dreams, northStar });
     send(res, 200, {
-      pausedDreams,
-      pausedNorthStar,
-      pausedAutopilots,
+      ...result,
+      pausedDreams: result.paused.filter(r => r.kind === 'dream').map(r => r.id),
+      pausedNorthStar: result.paused.filter(r => r.kind === 'northstar').map(r => r.id),
+      pausedAutopilots: result.paused.filter(r => r.kind === 'autopilot').map(r => r.id),
+      pausedSchedules: result.paused.filter(r => r.kind === 'schedule').map(r => r.id),
       dreamSummary: dreams.summary(),
       northstarSummary: northStar.summary(),
       autopilotSummary: autopilot?.summary?.() || { running: 0, total: 0 },
     });
+    return true;
+  }
+
+  const controlMatch = req.method === 'POST' && url.pathname.match(/^\/api\/loops\/(autopilot|dream|northstar|schedule)\/([a-zA-Z0-9_-]{1,128})\/(pause|resume|stop|steer)$/);
+  if (controlMatch) {
+    const [, kind, id, action] = controlMatch;
+    await controlLoop({ runtime, autopilot, dreams, northStar }, kind, id, action, await readBody(req));
+    send(res, 200, { ok: true });
     return true;
   }
 

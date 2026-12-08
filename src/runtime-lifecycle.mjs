@@ -1064,6 +1064,17 @@ export class RuntimeLifecycleMixin {
   previewSchedule(input) { return validateScheduleInput(input); }
   createScheduledJob(input) { return this.cron.createJob(input); }
   updateScheduledJob(id, patch) { return this.cron.updateJob(id, patch); }
+  pauseScheduledJob(id) {
+    const job = this.cron.updateJob(id, { enabled: false });
+    for (const run of this.cron.getRuns(id, 200)) {
+      if (run.status !== 'running') continue;
+      // Persist the fence before touching the task: creation may still be awaiting
+      // an import or provider. Re-enabling the schedule cannot revive this run.
+      this.store.putScheduledRun({ ...run, pauseRequested: true });
+      if (run.taskId) this.pause(run.taskId);
+    }
+    return job;
+  }
   deleteScheduledJob(id) { return this.cron.deleteJob(id); }
   getScheduledJobPlist(id) {
     const job = this.cron.getJob(id);
@@ -1202,6 +1213,12 @@ export class RuntimeLifecycleMixin {
       expression: job.expression,
     });
 
+    const liveRun = this.store.listScheduledRuns(job.id, 200).find(r => r.id === run.id);
+    if (!liveRun || liveRun.pauseRequested || this.closed) {
+      this.pause(task.id);
+      return { status: 'paused', taskId: task.id, summary: 'Paused before dispatch.' };
+    }
+    this.store.putScheduledRun({ ...liveRun, taskId: task.id });
     const finalTask = await this.run(task.id);
     const events = this.getRecentEvents(task.id, 30);
     const lastReply = [...events].reverse().find(e => e.type === 'model.response' && !e.data?.superseded && e.data?.response?.text);

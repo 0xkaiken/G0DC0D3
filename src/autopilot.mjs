@@ -3,11 +3,11 @@ import { runCommand } from './runner.mjs';
 import { evaluatePermission, HARD_DENY_SHELL_RULES } from './permissions.mjs';
 import { parameterLimits } from './conversation-controls.mjs';
 
-export const AUTOPILOT_PRESETS_MIN = Object.freeze([60, 120, 180, 360, 720]);
+export const AUTOPILOT_PRESETS_MIN = Object.freeze([5, 15, 30, 60]);
 
 export const DEFAULT_AUTOPILOT_SETTINGS = Object.freeze({
   defaultUseTwin: false,
-  defaultDurationMinutes: 120,
+  defaultDurationMinutes: 30,
 });
 
 export function normalizeAutopilotSettings(input = {}, prev = DEFAULT_AUTOPILOT_SETTINGS) {
@@ -19,7 +19,7 @@ export function normalizeAutopilotSettings(input = {}, prev = DEFAULT_AUTOPILOT_
       ? Boolean(raw.default_use_twin)
       : Boolean(base.defaultUseTwin);
   const rawDur = raw.defaultDurationMinutes ?? raw.default_duration_minutes ?? base.defaultDurationMinutes;
-  const defaultDurationMinutes = Math.max(1, Math.min(1440, Math.round(Number(rawDur) || 120)));
+  const defaultDurationMinutes = Math.max(1, Math.min(1440, Math.round(Number(rawDur) || 30)));
   return { defaultUseTwin, defaultDurationMinutes };
 }
 
@@ -313,12 +313,61 @@ export class ConversationAutopilotManager {
     const paused = [];
     for (const item of this.listTasks()) {
       if (item.autopilot?.active) {
-        this.stop(item.taskId, { status: 'paused', reason });
+        this.pause(item.taskId, reason);
         paused.push(item.taskId);
       }
     }
     this._activeIds.clear();
     return paused;
+  }
+
+  // Pause the work as well as its prompter. Resume keeps the same turn allowance
+  // and remaining time; configure() intentionally starts a new window instead.
+  pause(taskId, reason = 'Paused by user') {
+    const task = this.runtime.getTask(taskId);
+    if (!task.autopilot?.active) return task;
+    const remainingMs = Math.max(0, Date.parse(task.autopilot.expiresAt) - Date.now());
+    this.stop(taskId, { status: 'paused', reason });
+    this.runtime.store.updateTask(taskId, current => {
+      current.autopilot.remainingMs = remainingMs;
+      return current;
+    });
+    this.runtime.pause(taskId);
+    return this.runtime.getTask(taskId);
+  }
+
+  resume(taskId) {
+    const task = this.runtime.getTask(taskId);
+    const ap = task.autopilot;
+    if (!ap || ap.status !== 'paused') throw apError('Only a paused Autopilot can resume. Start a new window to run again.');
+    if (task.status === 'cancelled' || task.status === 'paused_budget' || task.calls >= task.policy?.maxCalls) {
+      throw apError('Resolve the chat’s stop or call budget before resuming Autopilot.', 'AUTOPILOT_BLOCKED', 409);
+    }
+    if (this._inFlight.has(taskId) || this.runtime.runs.has(taskId) || this.runtime.broker.locks.has(taskId)) {
+      throw apError('The previous turn is still settling. Retry in a moment.', 'AUTOPILOT_SETTLING', 409);
+    }
+    const remainingMs = ap.remainingMs ?? Math.max(0, Date.parse(ap.expiresAt) - Date.now());
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0 || ap.turnsCompleted >= ap.maxTurns) {
+      throw apError('This window has reached its limit. Start a new window to continue.', 'AUTOPILOT_LIMIT', 409);
+    }
+    const updated = this.runtime.store.updateTask(taskId, current => {
+      current.autopilot = { ...current.autopilot, active: true, status: 'running',
+        expiresAt: new Date(Date.now() + remainingMs).toISOString(), remainingMs: null, stopReason: null };
+      return current;
+    }, 'autopilot.resumed', {});
+    this._activeIds.add(taskId);
+    return updated;
+  }
+
+  steer(taskId, note) {
+    const clean = String(note || '').trim().slice(0, 1500);
+    if (!clean) throw apError('Provide a steering note.');
+    const task = this.runtime.getTask(taskId);
+    if (!task.autopilot) throw apError('This chat has no Autopilot.');
+    return this.runtime.store.updateTask(taskId, current => {
+      current.autopilot.steeringNote = clean;
+      return current;
+    }, 'autopilot.steered', { note: clean });
   }
 
   forgetTask(taskId) {
@@ -477,6 +526,7 @@ export class ConversationAutopilotManager {
         `- Time remaining: ${remainingMin} minutes (of ${ap.durationMinutes}m total)`,
         `- Task status: ${task.status}`,
         ap.milestone ? `- Stop Milestone: ${ap.milestone}` : '- Stop Milestone: (Time-boxed improvement loop — keep raising quality until time expires unless work is clearly complete.)',
+        ap.steeringNote ? `- Owner steering: ${ap.steeringNote}` : '',
         stopCmdResult ? `- Stop Command (${ap.stopCommand}): exit=${stopCmdResult.exitCode} ok=${stopCmdResult.ok} output=${stopCmdResult.summary}` : '',
         '## Original Objective & Recent Prompts',
         recentUserMsgs.map((m, i) => `[${i + 1}] ${m}`).join('\n'),
@@ -518,10 +568,11 @@ export class ConversationAutopilotManager {
       }
     }
 
-    const fallback = this.twin?.suggestNextPrompts
+    const fallback = ap.useTwin && this.twin?.suggestNextPrompts
       ? (await this.twin.suggestNextPrompts(task.id).catch(() => null))?.suggestions?.[0]?.prompt
       : null;
-    const milestoneNote = ap.milestone ? ` Focus directly on achieving the milestone: "${ap.milestone}".` : '';
+    const milestoneNote = (ap.milestone ? ` Focus directly on achieving the milestone: "${ap.milestone}".` : '')
+      + (ap.steeringNote ? ` Owner steering: ${ap.steeringNote}` : '');
     const prompt = fallback
       ? `${fallback}${milestoneNote}`
       : `Continue to the next highest-leverage step, verify everything empirically, and close any remaining gaps.${milestoneNote}`;
@@ -579,6 +630,7 @@ export class ConversationAutopilotManager {
       const now = Date.now();
       if (ap.expiresAt && now >= Date.parse(ap.expiresAt)) {
         this.stop(task.id, { status: 'completed_time', reason: `Completed ${ap.durationMinutes}m autopilot window.` });
+        if (ACTIVE_TASK_STATUSES.has(task.status) || this.runtime.runs.has(task.id)) this.runtime.pause(task.id);
         return { stopped: true, status: 'completed_time' };
       }
       if ((ap.turnsCompleted || 0) >= (ap.maxTurns || 20)) {
@@ -659,6 +711,13 @@ export class ConversationAutopilotManager {
       if (latest.epoch !== startEpoch || latest.status !== startStatus || this.runtime.runs.has(task.id)) {
         return { skipped: true, reason: 'task_changed_during_prompt' };
       }
+      // A slow supervisor must not dispatch work after its window has elapsed,
+      // or dispatch a stale suggestion after the owner steered it.
+      if (Date.now() >= Date.parse(latest.autopilot.expiresAt)) {
+        this.stop(task.id, { status: 'completed_time', reason: 'Autopilot window elapsed while preparing the next prompt.' });
+        return { stopped: true, status: 'completed_time' };
+      }
+      if (latest.autopilot.steeringNote !== ap.steeringNote) return { skipped: true, reason: 'steered_during_prompt' };
 
       if (decision.action === 'stop' || decision.milestoneMet) {
         this.stop(task.id, {

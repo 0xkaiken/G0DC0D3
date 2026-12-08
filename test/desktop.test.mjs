@@ -15,6 +15,8 @@ test('local server scan preserves the entered URL and refresh flag without URLSe
     const serverUrl = 'http://127.0.0.1:8080/v1?key=a&mode=b';
     const document = {
       activeElement: null,
+      body: { append() {} },
+      createElement: () => ({ append() {} }),
       getElementById: id => id === 'loops-view' ? view : id === 'loops-custom-local-url' ? { value: serverUrl } : null,
       addEventListener: (type, listener) => listeners.set(type, listener),
     };

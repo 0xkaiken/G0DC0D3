@@ -50,8 +50,8 @@
       <section class="settings-card ns-card" id="northstar-card">
         <div class="settings-card-head">
           <div>
-            <h4>★ North Star AutoResearch (Multi-Hour / Multi-Day Hill Climbs)</h4>
-            <p>Git-atomic keep-or-revert optimization with fresh context per iteration, dead-end graveyard, plateau escalation &amp; crash-proof resume.</p>
+            <h4>★ North Star</h4>
+            <p>Define a goal and an evaluator. Each experiment starts fresh; verified improvements are kept and other changes are rolled back.</p>
           </div>
           <button type="button" class="button button-primary hidden" id="ns-toggle-new">+ New North Star</button>
         </div>
@@ -179,10 +179,10 @@
       }
       render();
       const anyRunning = runs.some(r => r.status === 'running');
-      const settingsOpen = Boolean(document.getElementById('settings-dialog')?.open);
+      const settingsOpen = Boolean(document.getElementById('settings-dialog')?.open || window.G0DLoops?.isOpen?.());
       if (anyRunning && settingsOpen && !pollTimer) {
         pollTimer = setInterval(() => {
-          if (!document.getElementById('settings-dialog')?.open) {
+          if (!document.getElementById('settings-dialog')?.open && !window.G0DLoops?.isOpen?.()) {
             clearInterval(pollTimer);
             pollTimer = null;
             return;
@@ -429,6 +429,14 @@
     openLauncher(prefillGoal = '') {
       formExpanded = true;
       if (prefillGoal) pendingGoalPrefill = prefillGoal;
+      if (window.G0DLoops) {
+        window.G0DLoops.open('northstar');
+        const activePath = window.G0DApp?.getSelectedData?.()?.task?.sourcePath || window.G0DApp?.getPendingProject?.()?.path || '';
+        const repo = document.getElementById('ns-repo');
+        if (repo && !repo.value) repo.value = activePath;
+        void refresh().then(() => document.getElementById('ns-goal')?.focus());
+        return;
+      }
       if (typeof window.openSettings === 'function') {
         window.openSettings('schedules').then(() => {
           const anchor = document.getElementById('northstar-runs-anchor');

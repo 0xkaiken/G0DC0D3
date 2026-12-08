@@ -112,7 +112,7 @@
   }
 
   function syncPresetChips(minutes) {
-    const n = Number(minutes) || 120;
+    const n = Number(minutes) || 30;
     $$('#autopilot-dialog [data-ap-preset]').forEach(btn => {
       const active = Number(btn.dataset.apPreset) === n;
       btn.classList.toggle('is-active', active);
@@ -133,7 +133,7 @@
       } else if (ready) {
         statusEl.textContent = 'Custom Overseer Twin persona ready (saved locally).';
       } else {
-        statusEl.textContent = 'No Twin profile synthesized yet — click Synthesize now or customize in Loops → Autopilot.';
+        statusEl.textContent = 'No Twin profile synthesized yet — click Synthesize now or customize in Loops → Continue working → Overseer Twin profile.';
       }
     }
     if (synthBtn) {
@@ -161,10 +161,10 @@
     const title = task?.title || 'this conversation';
     const targetEl = $('#autopilot-dialog-target');
     if (targetEl) {
-      targetEl.textContent = `Auto-prompt "${title}" for a set time window or until your stop condition is met.`;
+      targetEl.textContent = `Start a new time and turn allowance for "${title}", stopping early when your milestone is met. Use Pause / Resume in Loops to keep the current allowance.`;
     }
     const apSettings = state?.autopilotSettings || {};
-    const durationMinutes = Math.min(60, Math.max(1, Number(overrides.durationMinutes ?? ap?.durationMinutes ?? apSettings.defaultDurationMinutes ?? 30)));
+    const durationMinutes = Math.min(1440, Math.max(1, Number(overrides.durationMinutes ?? ap?.durationMinutes ?? apSettings.defaultDurationMinutes ?? 30)));
     const minutesInput = $('#autopilot-minutes');
     if (minutesInput) minutesInput.value = String(durationMinutes);
     syncPresetChips(durationMinutes);
@@ -188,7 +188,7 @@
     const stopBtn = $('#autopilot-stop-btn');
     if (stopBtn) stopBtn.classList.toggle('hidden', !ap?.active);
     const submitBtn = $('#autopilot-submit');
-    if (submitBtn) submitBtn.textContent = ap?.active ? 'Update Autopilot' : 'Start Autopilot';
+    if (submitBtn) submitBtn.textContent = ap ? 'Start new window' : 'Start Autopilot';
     const errEl = $('#autopilot-error');
     if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
     updateTwinStatus();
@@ -255,7 +255,7 @@
   $('#autopilot-dialog')?.addEventListener('click', async (event) => {
     const presetBtn = event.target.closest('[data-ap-preset]');
     if (presetBtn) {
-      const mins = Number(presetBtn.dataset.apPreset) || 120;
+      const mins = Number(presetBtn.dataset.apPreset) || 30;
       const minEl = $('#autopilot-minutes');
       if (minEl) minEl.value = String(mins);
       const maxEl = $('#autopilot-max-turns');
@@ -304,7 +304,7 @@
     if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
     if (submitBtn) submitBtn.disabled = true;
     try {
-      const durationMinutes = Math.max(1, Math.min(60, Math.round(Number($('#autopilot-minutes')?.value) || 30)));
+      const durationMinutes = Math.max(1, Math.min(1440, Math.round(Number($('#autopilot-minutes')?.value) || 30)));
       const rawCdStr = String($('#autopilot-cooldown')?.value ?? '').trim();
       const rawCd = rawCdStr === '' ? 4 : Number(rawCdStr);
       const payload = {
