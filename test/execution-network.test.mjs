@@ -147,3 +147,22 @@ test('pinned DNS preserves IPv6-to-IPv4 fallback for HTTP and CONNECT', { timeou
   assert.equal(connected, 200);
   assert.equal(lookups, 2, 'each request resolves once, then tries only validated addresses');
 });
+
+test('a client reset during WebSocket destination validation cannot crash the proxy', { timeout: 10000 }, async () => {
+  let started;
+  const resolving = new Promise(resolve => { started = resolve; });
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const proxy = await createExecutionProxy({ scopeAllow: ['localhost'] }, {
+    resolveHost: async () => { started(); await pending; return [{ address: '127.0.0.1', family: 4 }]; },
+  });
+  try {
+    const socket = net.connect(proxy.port, '127.0.0.1');
+    socket.on('error', () => {});
+    await new Promise(resolve => socket.once('connect', resolve));
+    socket.write(`GET http://localhost:9/ HTTP/1.1\r\nHost: localhost:9\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nProxy-Authorization: Basic ${Buffer.from(`g0d:${proxy.token}`).toString('base64')}\r\n\r\n`);
+    await resolving;
+    socket.resetAndDestroy();
+    await new Promise(resolve => setTimeout(resolve, 50));
+  } finally { finish(); await proxy.close(); }
+});

@@ -34,6 +34,9 @@ export async function createExecutionProxy(policy, { socketPath = null, resolveH
   const track = socket => {
     if (sockets.size >= 128) { socket.destroy(); return socket; }
     sockets.add(socket);
+    // Upgraded/CONNECT sockets leave Node's HTTP error handling. A reset during
+    // asynchronous destination validation must close the stream, not the app.
+    socket.on('error', () => socket.destroy());
     socket.on('close', () => sockets.delete(socket));
     socket.setTimeout(60_000, () => socket.destroy());
     return socket;
