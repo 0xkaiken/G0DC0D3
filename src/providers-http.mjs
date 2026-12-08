@@ -1017,7 +1017,7 @@ export class HttpProvider {
     if (this.closed) throw Object.assign(new Error('Provider connection is closed.'), { status: 400 });
     const cred = httpCredentials.get(this);
     const clonedSpec = resolveCatalogEntry({ id, model, baseUrl: this.baseUrl });
-    const clonedCeiling = Math.min(200000, Math.max(16000, Number(clonedSpec?.maxOutput || 64000)));
+    const clonedCeiling = Math.min(this.explicitOutputCeiling ?? 200000, Math.max(16000, Number(clonedSpec?.maxOutput || 64000)));
     const clonedInitial = Math.min(this.maxOutputTokens, clonedCeiling);
     return new HttpProvider({
       id,
