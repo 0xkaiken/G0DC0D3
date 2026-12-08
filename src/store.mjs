@@ -398,9 +398,9 @@ export class Store {
     }
     return { ok: true, events, nextAfterSeq: events.at(-1)?.seq ?? afterSeq, hasMore: rows.length > events.length, truncated: rows.length > events.length || events.some(event => event.truncated), excludedRetrievalTraffic: true };
   }
-  searchPastConversations({ query = '', excludeTaskId = null, limit = 6, maxExcerptChars = 360 } = {}) {
-    const cap = Math.max(1, Math.min(12, Math.trunc(Number(limit) || 6)));
-    const excerptCap = Math.max(120, Math.min(800, Math.trunc(Number(maxExcerptChars) || 360)));
+  searchPastConversations({ query = '', excludeTaskId = null, limit = 12, maxExcerptChars = 480 } = {}) {
+    const cap = Math.max(1, Math.min(20, Math.trunc(Number(limit) || 12)));
+    const excerptCap = Math.max(120, Math.min(1000, Math.trunc(Number(maxExcerptChars) || 480)));
     const STOP = new Set([
       'the', 'and', 'for', 'that', 'this', 'with', 'from', 'have', 'your', 'about', 'what', 'when',
       'where', 'which', 'would', 'could', 'should', 'just', 'into', 'more', 'some', 'than', 'then',
@@ -457,17 +457,17 @@ export class Store {
     // so keywords buried inside past replies (not in title/objective) still surface cleanly.
     const eventHitsByTask = new Map();
     if (tokens.length) {
-      const probeTokens = [...tokens].sort((a, b) => b.length - a.length).slice(0, 3);
+      const probeTokens = [...tokens].sort((a, b) => b.length - a.length).slice(0, 4);
       for (const tok of probeTokens) {
         try {
           const rows = this._stmt(`
             SELECT task_id, type, data FROM (
               SELECT id, task_id, type, data FROM events
               WHERE type IN ('model.response', 'user.message')
-              ORDER BY id DESC LIMIT 1500
+              ORDER BY id DESC LIMIT 3000
             )
             WHERE instr(lower(data), ?) > 0
-            LIMIT 45
+            LIMIT 80
           `).all(tok);
           for (const row of rows) {
             if (!eligible.has(row.task_id)) continue;

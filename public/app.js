@@ -1136,7 +1136,7 @@ const CONTEXT_MODE_META = Object.freeze({
   clean: { label: 'Clean', title: 'Clean Slate', icon: '○', desc: 'Zero memory, zero cross-chat history, no auto-learning — pure clean-room evals' },
   minimal: { label: 'Minimal', title: 'Minimal Memory', icon: '◔', desc: 'Core memories only (top 3 · 900 chars); no cross-chat summaries' },
   unified: { label: 'Memory', title: 'Unified Context', icon: '◑', desc: 'Saved memories (top 8 · 2.4k chars) + 5 active projects & 6 recent chats (default)' },
-  full: { label: 'Deep', title: 'Deep Recall', icon: '●', desc: 'Up to 50 memories + episodes (24k chars), 25 session digests, cross-chat transcript recall & active Loops' },
+  full: { label: 'Deep', title: 'Deep Recall', icon: '●', desc: 'Up to 80 memories + episodes (36k chars), 100 recent sessions, 12 cross-chat excerpts & active Loops' },
 });
 
 function activeContextMode(task) {

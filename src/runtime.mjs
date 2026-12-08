@@ -316,7 +316,7 @@ export class Runtime {
     const limits = mode === 'minimal'
       ? { limit: 3, maxChars: 900, includeEpisodes: false }
       : mode === 'full'
-        ? { limit: 50, maxChars: 24000, includeEpisodes: true }
+        ? { limit: 80, maxChars: 36000, includeEpisodes: true }
         : { limit: 8, maxChars: 2400, includeEpisodes: false };
     try { return this.memory.relevantForTask(task, { ...limits, trackAccess }); }
     catch { return []; }
@@ -327,8 +327,9 @@ export class Runtime {
     if (mode === 'clean' || mode === 'minimal') return null;
     if (this.getPrivacy().settings?.ephemeralSession === true) return null;
     const isDeep = mode === 'full';
-    const maxProjects = isDeep ? 15 : 5;
-    const maxConversations = isDeep ? 25 : 6;
+    const maxProjects = isDeep ? 25 : 5;
+    const maxConversations = isDeep ? 100 : 6;
+    const maxDetailedSessions = 25;
     try {
       const summaries = this.store.listTaskSummaries ? this.store.listTaskSummaries() : [];
       const activeProjects = [];
@@ -348,7 +349,7 @@ export class Runtime {
       };
       for (const s of summaries) {
         if (!s || s.id === task.id || s.crewMember || s.fixtureId || s.contextMode === 'clean') continue;
-        if (isDeep && s.autopilot?.status === 'running' && activeAutopilot.length < 4 && typeof s.title === 'string' && s.title.trim()) {
+        if (isDeep && s.autopilot?.status === 'running' && activeAutopilot.length < 8 && typeof s.title === 'string' && s.title.trim()) {
           activeAutopilot.push(s.title.trim().slice(0, 70));
         }
         if (s.sourcePath && activeProjects.length < maxProjects) {
@@ -360,33 +361,37 @@ export class Runtime {
           }
         }
         if (recentConversations.length < maxConversations && typeof s.title === 'string' && s.title.trim()) {
-          let wsText = '';
-          if (typeof s.workingSummary === 'string') {
-            wsText = s.workingSummary;
-          } else if (s.workingSummary?.semantic && typeof s.workingSummary.semantic === 'object') {
-            const sem = s.workingSummary.semantic;
-            const parts = [];
-            if (typeof sem.goalAndState === 'string' && sem.goalAndState.trim()) parts.push(sem.goalAndState.trim());
-            if (Array.isArray(sem.decisions) && sem.decisions.length) parts.push(`Decisions: ${sem.decisions.slice(0, 2).join('; ')}`);
-            wsText = parts.join(' · ');
-          } else if (typeof s.workingSummary?.summary === 'string') {
-            wsText = s.workingSummary.summary;
+          const includeDigest = isDeep && recentConversations.length < maxDetailedSessions;
+          let summary = '';
+          if (includeDigest) {
+            let wsText = '';
+            if (typeof s.workingSummary === 'string') {
+              wsText = s.workingSummary;
+            } else if (s.workingSummary?.semantic && typeof s.workingSummary.semantic === 'object') {
+              const sem = s.workingSummary.semantic;
+              const parts = [];
+              if (typeof sem.goalAndState === 'string' && sem.goalAndState.trim()) parts.push(sem.goalAndState.trim());
+              if (Array.isArray(sem.decisions) && sem.decisions.length) parts.push(`Decisions: ${sem.decisions.slice(0, 2).join('; ')}`);
+              wsText = parts.join(' · ');
+            } else if (typeof s.workingSummary?.summary === 'string') {
+              wsText = s.workingSummary.summary;
+            }
+            const openTodos = Array.isArray(s.todos) ? s.todos.filter(t => t && t.status !== 'done').length : 0;
+            const rawDigest = String(wsText || s.objective || '').replace(/\s+/g, ' ').trim();
+            const digestBase = rawDigest && rawDigest.toLowerCase() !== s.title.trim().toLowerCase()
+              ? rawDigest.slice(0, 280)
+              : '';
+            summary = digestBase
+              ? (openTodos > 0 ? `${digestBase} (${openTodos} open todo${openTodos === 1 ? '' : 's'})` : digestBase)
+              : '';
           }
-          const openTodos = Array.isArray(s.todos) ? s.todos.filter(t => t && t.status !== 'done').length : 0;
-          const rawDigest = isDeep ? String(wsText || s.objective || '').replace(/\s+/g, ' ').trim() : '';
-          const digestBase = rawDigest && rawDigest.toLowerCase() !== s.title.trim().toLowerCase()
-            ? rawDigest.slice(0, 280)
-            : '';
-          const summary = digestBase
-            ? (openTodos > 0 ? `${digestBase} (${openTodos} open todo${openTodos === 1 ? '' : 's'})` : digestBase)
-            : '';
           recentConversations.push({
             title: s.title.trim().slice(0, 80),
             age: formatAge(s.updatedAt || s.createdAt),
             ...(summary ? { summary } : {}),
           });
         }
-        if (activeProjects.length >= maxProjects && recentConversations.length >= maxConversations && (!isDeep || activeAutopilot.length >= 4)) break;
+        if (activeProjects.length >= maxProjects && recentConversations.length >= maxConversations && (!isDeep || activeAutopilot.length >= 8)) break;
       }
 
       // Deep Recall 2.0: cross-chat BM25 transcript excerpts + active Loops/Schedules awareness
@@ -396,22 +401,22 @@ export class Runtime {
         const queryParts = [
           task.title || '',
           task.objective || '',
-          ...(Array.isArray(task.followups) ? task.followups.slice(-3).map(f => f?.message || '') : []),
+          ...(Array.isArray(task.followups) ? task.followups.slice(-4).map(f => f?.message || '') : []),
         ].filter(Boolean);
-        const query = queryParts.join(' ').slice(0, 900);
+        const query = queryParts.join(' ').slice(0, 1200);
         if (query.trim() && typeof this.store.searchPastConversations === 'function') {
           relevantConversations = this.store.searchPastConversations({
             query,
             excludeTaskId: task.id,
-            limit: 6,
-            maxExcerptChars: 360,
+            limit: 12,
+            maxExcerptChars: 480,
           });
         }
         try {
           const jobs = typeof this.store.listScheduledJobs === 'function' ? this.store.listScheduledJobs() : [];
           activeSchedules = jobs
             .filter(j => j && j.enabled !== false && j.name)
-            .slice(0, 6)
+            .slice(0, 12)
             .map(j => `${String(j.name).trim().slice(0, 60)}${j.expression ? ` (${j.expression})` : ''}`);
         } catch {}
       }

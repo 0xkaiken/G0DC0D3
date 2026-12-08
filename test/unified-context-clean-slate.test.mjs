@@ -333,10 +333,15 @@ test('Deep Recall 2.0: cross-chat BM25 transcript recall excludes clean slate & 
     assert.equal(minCtx.tools.some(t => t.name === 'memory.recall_chats'), false, 'memory.recall_chats stripped in minimal');
     assert.equal(cleanCtx.tools.some(t => t.name === 'memory.recall_chats'), false, 'memory.recall_chats stripped in clean');
 
-    // Deep Recall 2.0 formatting: relevantConversations + activeEcosystem + 50-memory cap
+    // Deep Recall 2.0 formatting: 100 recent sessions (25 detailed + 75 compact index), excerpts & ecosystem
+    const hundredSessions = Array.from({ length: 100 }, (_, i) => ({
+      title: `Session #${i + 1}`,
+      age: `${i + 1}h ago`,
+      ...(i < 25 ? { summary: `Detailed outcome for session ${i + 1}` } : {}),
+    }));
     const formatted = formatUnifiedContextBlock({
       activeProjects: ['G0DC0D3-release'],
-      recentConversations: [{ title: 'Recent chat', age: '1h ago', summary: 'Checked release workflow' }],
+      recentConversations: hundredSessions,
       relevantConversations: hits,
       activeEcosystem: {
         autopilot: ['Nightly benchmark sweep'],
@@ -347,6 +352,8 @@ test('Deep Recall 2.0: cross-chat BM25 transcript recall excludes clean slate & 
     assert.match(formatted, /padding shared memory stride to 33 floats/);
     assert.match(formatted, /Active Autopilot runs: Nightly benchmark sweep/);
     assert.match(formatted, /Enabled scheduled jobs: Morning security audit/);
+    assert.match(formatted, /Earlier sessions index \(75 more; use memory\.recall_chats for excerpts\)/);
+    assert.match(formatted, /Session #100/);
   } finally {
     try { dbStore.close?.(); } catch {}
     fs.rmSync(dir, { recursive: true, force: true });

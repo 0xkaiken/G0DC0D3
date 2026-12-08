@@ -123,7 +123,7 @@ function buildVolatileStateTail(context, emittedUserTexts = new Set()) {
     ...(() => {
       const ctxMode = String(task?.contextMode || 'unified').toLowerCase();
       if (ctxMode === 'clean') return {};
-      const memLimit = ctxMode === 'full' ? 40 : ctxMode === 'minimal' ? 3 : 8;
+      const memLimit = ctxMode === 'full' ? 60 : ctxMode === 'minimal' ? 3 : 8;
       const memChars = ctxMode === 'full' ? 800 : ctxMode === 'minimal' ? 300 : 400;
       const out = {};
       if (Array.isArray(context?.memories) && context.memories.length) {
