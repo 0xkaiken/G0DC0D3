@@ -3,7 +3,8 @@ import net from 'node:net';
 import { lookup } from 'node:dns/promises';
 import { randomBytes } from 'node:crypto';
 import { chmod } from 'node:fs/promises';
-import { checkTargetScope } from './privacy.mjs';
+import { checkTargetScope, isLoopbackUrl } from './privacy.mjs';
+import { decodeMappedIpv4, isPrivateIp } from './network-addresses.mjs';
 
 /** The same network decision is used by foreground commands, daemons and MCP. */
 export function executionNetworkPolicy(execution, privacy) {
@@ -24,7 +25,8 @@ export function proxyEnvironment(url) {
  * Resolve once, validate every address, then connect to the pinned address.
  * CONNECT is a byte tunnel, not TLS interception or a content/DLP filter.
  */
-export async function createExecutionProxy(policy, { socketPath = null } = {}) {
+export async function createExecutionProxy(policy, { socketPath = null, resolveHost = lookup } = {}) {
+  const explicitAllow = (policy.scopeAllow || []).filter(pattern => typeof pattern === 'string' && !pattern.includes('*'));
   const token = randomBytes(24).toString('hex');
   const authorization = `Basic ${Buffer.from(`g0d:${token}`).toString('base64')}`;
   const sockets = new Set();
@@ -40,7 +42,7 @@ export async function createExecutionProxy(policy, { socketPath = null } = {}) {
   async function destination(raw) {
     const url = new URL(raw);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Unsupported proxy destination');
-    const host = url.hostname.replace(/^\[|\]$/g, '');
+    const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
     const decision = checkTargetScope(url.href, policy);
     if (!decision.allowed) throw new Error(decision.code);
     if (resolving >= 32) throw new Error('Too many pending destinations');
@@ -49,24 +51,27 @@ export async function createExecutionProxy(policy, { socketPath = null } = {}) {
     let addresses;
     try {
       addresses = net.isIP(host) ? [{ address: host, family: net.isIP(host) }] : await Promise.race([
-        lookup(host, { all: true, verbatim: true }),
+        resolveHost(host, { all: true, verbatim: true }),
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('DNS timeout')), 5000); }),
       ]);
     } finally { resolving--; clearTimeout(timer); }
     if (!addresses.length) throw new Error('No destination address');
-    // A DNS name must not evade an explicitly excluded IP address.
+    // A public hostname grant is not a LAN grant. Validate every answer before
+    // opening a socket; explicit local IPs (or an exact localhost name resolving
+    // to loopback) retain intentional access to development/private services.
     for (const { address } of addresses) {
+      if (!net.isIP(address)) throw new Error('Invalid destination address');
       const authority = net.isIP(address) === 6 ? `[${address}]` : address;
       const aliases = [`http://${authority}`];
-      // The OS routes IPv4-mapped IPv6 to the IPv4 peer. Apply IP exclusions
-      // to that address as well, not just to the textual IPv6 spelling.
-      const canonical = new URL(aliases[0]).hostname.replace(/^\[|\]$/g, '');
-      const mapped = /^::ffff:([0-9a-f]+):([0-9a-f]+)$/.exec(canonical);
-      if (mapped) {
-        const high = parseInt(mapped[1], 16), low = parseInt(mapped[2], 16);
-        aliases.push(`http://${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`);
-      }
+      const mapped = decodeMappedIpv4(address);
+      if (mapped) aliases.push(`http://${mapped}`);
       if (aliases.some(url => !checkTargetScope(url, { ...policy, scopeAllow: [] }).allowed)) throw new Error('SCOPE_EXCLUDED');
+      if (isPrivateIp(address) && !explicitAllow.some(pattern =>
+        aliases.some(url => checkTargetScope(url, { scopeAllow: [pattern] }).allowed)
+        || ((host === 'localhost' || host.endsWith('.localhost'))
+          && checkTargetScope(url.href, { scopeAllow: [pattern] }).allowed
+          && aliases.some(url => isLoopbackUrl(url)))
+      )) throw new Error('PRIVATE_DESTINATION_NOT_GRANTED');
     }
     if (closed) throw new Error('Execution ended');
     return { url, host, address: addresses[0].address, family: addresses[0].family, port: Number(url.port || (url.protocol === 'https:' ? 443 : 80)) };

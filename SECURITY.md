@@ -27,6 +27,8 @@ On macOS, scoped execution can connect only to its proxy port. On Linux, the com
 
 The proxy does not decrypt TLS, inspect prompts, redact secrets in shell/MCP traffic, or prevent an approved destination from acting as a relay. Explicit MCP credentials remain visible to that configured integration. Treat integration code as trusted within its granted workspace and network scope. Runtime/toolchain files remain readable as required to launch tools.
 
+Scoped execution rejects private, loopback, link-local and reserved DNS answers unless the owner also grants the exact destination IP. An exact `localhost` (or `.localhost`) hostname grant permits its loopback answers. Wildcards do not grant private-network access; a private DNS service needs both its hostname and its destination IP in the allowlist. Explicit deny rules still take precedence, including IPv4-mapped IPv6 aliases. This check reuses the web-fetch address classifier and validates every DNS answer before pinning the connection.
+
 ## Release Trust
 
 Stable macOS releases require Developer ID signing and notarization. CI validates the **final DMG**, its stapled notarization ticket, Gatekeeper assessment, and the contained app's identity using the updater's verifier. Missing signing credentials stop the release. Unsigned opt-out is limited to an explicitly marked development prerelease with a prerelease tag, excluded from GitHub's latest stable release. Existing releases are not overwritten; corrections require a new version.

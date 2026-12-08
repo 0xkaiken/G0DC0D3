@@ -62,3 +62,61 @@ test('private proxy enforces authentication, DNS/IP exclusions and CONNECT scope
   assert.match(deniedTunnel, /403 Forbidden/);
   assert.equal(hits, 2, 'Only the approved HTTP and CONNECT requests reach the origin');
 });
+
+test('approved external DNS names cannot silently grant access to local services', { timeout: 10000 }, async t => {
+  let hits = 0;
+  const origin = http.createServer((_req, res) => { hits++; res.end('LOCAL_CANARY'); });
+  await new Promise(resolve => origin.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => origin.close(resolve)));
+  const cases = [
+    { allow: ['*.allowed.test'], host: 'api.allowed.test', code: 403 },
+    { allow: ['api.allowed.test'], host: 'api.allowed.test', code: 403 },
+    { allow: ['*'], host: '127.0.0.1', code: 403 },
+    { allow: ['*'], host: 'localhost', code: 403 },
+    { allow: ['localhost'], host: 'localhost', code: 200 },
+    { allow: ['api.allowed.test', '127.0.0.1'], host: 'api.allowed.test', code: 200 },
+    { allow: ['api.allowed.test', '127.0.0.1'], deny: ['127.0.0.1'], host: 'api.allowed.test', code: 403 },
+  ];
+  for (const scenario of cases) {
+    const proxy = await createExecutionProxy({ scopeAllow: scenario.allow, scopeDeny: scenario.deny || [] }, {
+      resolveHost: async () => [{ address: '127.0.0.1', family: 4 }],
+    });
+    try {
+      const code = await new Promise((resolve, reject) => {
+        const req = http.get({ host: '127.0.0.1', port: proxy.port,
+          path: `http://${scenario.host}:${origin.address().port}/`,
+          headers: { 'proxy-authorization': `Basic ${Buffer.from(`g0d:${proxy.token}`).toString('base64')}` } }, res => {
+          res.resume(); res.on('end', () => resolve(res.statusCode));
+        });
+        req.on('error', reject);
+      });
+      assert.equal(code, scenario.code, JSON.stringify(scenario));
+    } finally { await proxy.close(); }
+  }
+  assert.equal(hits, 2, 'only explicit local grants reach the canary service');
+});
+
+test('CONNECT validates every DNS answer, including private IPv6 and mixed public/private sets', { timeout: 10000 }, async t => {
+  let attemptedConnections = 0;
+  // A regression must never contact the public address used in the mixed fixture.
+  t.mock.method(net, 'connect', () => { attemptedConnections++; throw new Error('Unexpected upstream connection'); });
+  for (const addresses of [
+    [{ address: '127.0.0.1', family: 4 }],
+    [{ address: '::ffff:7f00:1', family: 6 }],
+    [{ address: '64:ff9b::7f00:1', family: 6 }],
+    [{ address: '93.184.216.34', family: 4 }, { address: '127.0.0.1', family: 4 }],
+  ]) {
+    const proxy = await createExecutionProxy({ scopeAllow: ['*.allowed.test'], scopeDeny: [] }, { resolveHost: async () => addresses });
+    try {
+      const status = await new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port: proxy.port, method: 'CONNECT', path: 'api.allowed.test:9',
+          headers: { 'proxy-authorization': `Basic ${Buffer.from(`g0d:${proxy.token}`).toString('base64')}` } });
+        req.on('connect', (res, socket) => { socket.destroy(); resolve(res.statusCode); });
+        req.on('error', reject);
+        req.end();
+      });
+      assert.equal(status, 403, JSON.stringify(addresses));
+      assert.equal(attemptedConnections, 0, 'deny before creating any upstream socket');
+    } finally { await proxy.close(); }
+  }
+});

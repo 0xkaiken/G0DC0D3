@@ -68,7 +68,7 @@ test('Airgap revokes a background command even when its parent has no active run
   assert.equal(await fs.readFile(path.join(workspace, 'heartbeat.txt'), 'utf8'), stopped);
 });
 
-test('privacy revocation aborts an auxiliary HTTP draft outside runtime.runs', { timeout: 5000 }, async t => {
+for (const operation of ['draft', 'proposePatch']) test(`privacy revocation aborts auxiliary HTTP ${operation} outside runtime.runs`, { timeout: 5000 }, async t => {
   const { runtime } = await fixture(t);
   let received, disconnected;
   const entered = new Promise(resolve => { received = resolve; });
@@ -87,7 +87,10 @@ test('privacy revocation aborts an auxiliary HTTP draft outside runtime.runs', {
   });
   const provider = new HttpProvider({ id: 'local:revocation', protocol: 'openai-chat', model: 'fixture',
     baseUrl: `http://127.0.0.1:${server.address().port}`, timeoutMs: 3000 });
-  const pending = provider.draft([{ role: 'user', content: 'Synthetic auxiliary request.' }], controller.signal, 100, {}, runtime.outboundOptions())
+  const request = operation === 'draft'
+    ? provider.draft([{ role: 'user', content: 'Synthetic auxiliary request.' }], controller.signal, 100, {}, runtime.outboundOptions())
+    : provider.proposePatch({ objective: 'Synthetic patch request.', files: [], conversation: [], signal: controller.signal }, runtime.outboundOptions());
+  const pending = request
     .catch(error => ({ type: 'error', error }));
   await entered;
   await runtime.updatePrivacy({ ephemeralSession: true });

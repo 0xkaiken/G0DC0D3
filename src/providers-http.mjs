@@ -1612,7 +1612,7 @@ export class HttpProvider {
   }
   async proposePatch(input, opts = {}, selected = this) {
     parametersFor(selected, input.parameters);
-    const { signal } = input;
+    const signal = withPolicySignal(input.signal, opts.policySignal);
     if (input.parameters?.max_tokens > selected.maxOutputTokensCeiling)
       throw new Error('Max output tokens exceeds this model’s configured ceiling of ' + selected.maxOutputTokensCeiling + '.');
     if (this.closed || !this.available || this.protocol !== 'openai-chat') throw new Error('This model is unavailable for patch proposals.');
