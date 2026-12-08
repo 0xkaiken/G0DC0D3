@@ -172,10 +172,6 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/memory') {
-    if (isEphemeral()) {
-      send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory saves are paused.', code: 'EPHEMERAL_SESSION' });
-      return true;
-    }
     const body = await readBody(req);
     let scope = body.scope || 'global';
     if (scope === 'project') {
@@ -184,6 +180,10 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
       scope = await canonicalProjectScope(task.sourcePath || task.workspace);
     } else if (typeof scope === 'string' && scope.startsWith('project:')) {
       scope = await canonicalProjectScope(scope.slice(8));
+    }
+    if (isEphemeral()) {
+      send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory saves are paused.', code: 'EPHEMERAL_SESSION' });
+      return true;
     }
     const result = runtime.memory.saveMemory({
       title: body.title,
@@ -199,11 +199,11 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/memory/forget') {
+    const body = await readBody(req);
     if (isEphemeral()) {
       send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
       return true;
     }
-    const body = await readBody(req);
     const result = runtime.memory.forgetMemories({
       query: body.query,
       scope: body.scope || null,
@@ -215,11 +215,11 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/memory/consolidate') {
+    const body = await readBody(req);
     if (isEphemeral()) {
       send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
       return true;
     }
-    const body = await readBody(req);
     const result = runtime.memory.consolidateMemories({
       scope: body.scope || null,
       staleDays: body.staleDays || 60,
@@ -259,32 +259,32 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     return true;
   }
   if (req.method === 'PATCH' && url.pathname === '/api/memory/policy') {
+    const body = await readBody(req);
     if (isEphemeral()) {
       send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
       return true;
     }
-    const body = await readBody(req);
     const policy = runtime.memory.updateControlPolicy(body);
     send(res, 200, { policy });
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/memory/bulk') {
+    const body = await readBody(req);
     if (isEphemeral()) {
       send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
       return true;
     }
-    const body = await readBody(req);
     const result = runtime.memory.bulkAction(body.ids, body.action);
     send(res, 200, result);
     return true;
   }
   const memoryIdMatch = url.pathname.match(/^\/api\/memory\/([^/]+)$/);
   if (memoryIdMatch && req.method === 'PATCH') {
+    const body = await readBody(req);
     if (isEphemeral()) {
       send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
       return true;
     }
-    const body = await readBody(req);
     const result = runtime.memory.updateMemory(decodeURIComponent(memoryIdMatch[1]), body);
     send(res, 200, result);
     return true;
