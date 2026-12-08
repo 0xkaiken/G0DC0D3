@@ -421,6 +421,8 @@ export class MemoryStore {
     const cleanSourceTaskId = typeof sourceTaskId === 'string' && sourceTaskId.trim() ? sourceTaskId.trim().slice(0, 120) : null;
     const now = new Date().toISOString();
 
+    const controls = this.getControlPolicy();
+    const protectedIds = new Set([...controls.pinnedIds, ...controls.mutedIds]);
     const { memory, created, supersededIds } = this.store.transaction(() => {
       const existing = this._stmt(
         `SELECT ${MEM_SELECT_COLS} FROM memories WHERE scope = ? AND lower(title) = lower(?) AND valid_until IS NULL`
@@ -447,24 +449,20 @@ export class MemoryStore {
       ).all(cleanScope, id).map(hydrateRow);
       const candidate = { id, scope: cleanScope, title: cleanTitle, content: cleanContent, kind: cleanKind };
       for (const peer of peers) {
-        if (detectSupersedes(candidate, peer)) {
+        if (!protectedIds.has(id) && !protectedIds.has(peer.id) && detectSupersedes(candidate, peer)) {
           this._stmt('UPDATE memories SET valid_until = ?, superseded_by = ? WHERE id = ?').run(now, id, peer.id);
           if (this.hasFts) {
-            try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(peer.id); } catch {}
+            this._stmt('DELETE FROM memories_fts WHERE id = ?').run(peer.id);
           }
           superseded.push(peer.id);
         }
       }
 
       if (this.hasFts) {
-        try {
-          this._stmt('DELETE FROM memories_fts WHERE id = ?').run(id);
-          this._stmt('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)').run(
-            id, cleanScope, cleanTitle, cleanContent, cleanTags.join(' ')
-          );
-        } catch {
-          // Keep primary table authoritative even if FTS index has an issue.
-        }
+        this._stmt('DELETE FROM memories_fts WHERE id = ?').run(id);
+        this._stmt('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)').run(
+          id, cleanScope, cleanTitle, cleanContent, cleanTags.join(' ')
+        );
       }
 
       const saved = this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ?`).get(id);
@@ -549,6 +547,8 @@ export class MemoryStore {
     const cutoffMs = Date.now() - Math.max(7, Number(staleDays) || 60) * 24 * 60 * 60 * 1000;
     let mergedCount = 0;
     let archivedCount = 0;
+    const controls = this.getControlPolicy();
+    const protectedIds = new Set([...controls.pinnedIds, ...controls.mutedIds]);
 
     this.store.transaction(() => {
       let rows;
@@ -563,17 +563,17 @@ export class MemoryStore {
       // 1. Merge near-duplicates within same scope (keep newest/richer entry)
       for (let i = 0; i < rows.length; i++) {
         const keeper = rows[i];
-        if (invalidated.has(keeper.id)) continue;
+        if (invalidated.has(keeper.id) || protectedIds.has(keeper.id)) continue;
         for (let j = i + 1; j < rows.length; j++) {
           const older = rows[j];
-          if (invalidated.has(older.id) || older.scope !== keeper.scope) continue;
+          if (invalidated.has(older.id) || protectedIds.has(older.id) || older.scope !== keeper.scope) continue;
           if (detectSupersedes(keeper, older)) {
             const bestImportance = Math.max(keeper.importance, older.importance);
             const sumAccess = (keeper.accessCount || 0) + (older.accessCount || 0);
             this._stmt('UPDATE memories SET importance = ?, access_count = ? WHERE id = ?').run(bestImportance, sumAccess, keeper.id);
             this._stmt('UPDATE memories SET valid_until = ?, superseded_by = ? WHERE id = ?').run(now, keeper.id, older.id);
             if (this.hasFts) {
-              try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(older.id); } catch {}
+              this._stmt('DELETE FROM memories_fts WHERE id = ?').run(older.id);
             }
             keeper.importance = bestImportance;
             keeper.accessCount = sumAccess;
@@ -585,14 +585,14 @@ export class MemoryStore {
 
       // 2. Archive stale low-importance untouched episodes
       for (const mem of rows) {
-        if (invalidated.has(mem.id)) continue;
+        if (invalidated.has(mem.id) || protectedIds.has(mem.id)) continue;
         if (mem.kind !== 'episode') continue;
         if (mem.importance >= 0.75 || mem.accessCount > 0) continue;
         const ts = Date.parse(mem.updatedAt || mem.createdAt || '') || Date.now();
         if (ts < cutoffMs) {
           this._stmt('UPDATE memories SET valid_until = ? WHERE id = ?').run(now, mem.id);
           if (this.hasFts) {
-            try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(mem.id); } catch {}
+            this._stmt('DELETE FROM memories_fts WHERE id = ?').run(mem.id);
           }
           archivedCount += 1;
         }

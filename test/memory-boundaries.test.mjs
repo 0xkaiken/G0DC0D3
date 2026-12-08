@@ -95,3 +95,38 @@ test('memory project scope treats symlink aliases consistently across save, sear
   assert.ok(memory.relevantForTask(task).some(m => m.id === saved.id));
   assert.ok(memory.relevantForTask({ ...task, sourcePath: alias }).some(m => m.id === saved.id));
 });
+
+test('automatic memory consolidation preserves pinned and muted owner choices', async t => {
+  const { memory, store } = await fixture(t);
+  const pin = memory.saveMemory({ title: 'Pinned old episode', content: 'Deployment completed on the staging machine.', kind: 'episode', importance: 0.2 }).memory;
+  memory.updateMemory(pin.id, { pinned: true });
+  store._stmt('UPDATE memories SET updated_at = ? WHERE id = ?').run('2020-01-01T00:00:00.000Z', pin.id);
+  memory.consolidateMemories();
+  assert.ok(memory.listMemories().memories.some(m => m.id === pin.id), 'a pin must survive automatic stale-episode archival');
+
+  const old = memory.saveMemory({ title: 'Preferred test runner', content: 'Prefer Jest for unit tests.', kind: 'preference' }).memory;
+  memory.updateMemory(old.id, { pinned: true });
+  const newer = memory.saveMemory({ title: 'Updated test runner preference', content: 'Prefer Vitest instead of Jest for unit tests.', kind: 'preference' });
+  assert.ok(!newer.supersededIds.includes(old.id), 'automatic contradiction detection cannot discard a pinned entry');
+
+  const muted = memory.saveMemory({ title: 'Muted layout convention', content: 'The dashboard grid uses eight columns.', kind: 'convention' }).memory;
+  memory.updateMemory(muted.id, { muted: true });
+  const active = memory.saveMemory({ title: 'Active layout convention', content: 'The dashboard grid uses eight columns.', kind: 'convention' }).memory;
+  store._stmt('UPDATE memories SET updated_at = ? WHERE id = ?').run('2099-01-01T00:00:00.000Z', muted.id);
+  memory.consolidateMemories();
+  const rows = memory.listMemories().memories;
+  assert.ok(rows.some(m => m.id === active.id), 'a muted duplicate cannot absorb an active memory');
+  assert.ok(rows.some(m => m.id === muted.id), 'owner can still inspect the muted entry');
+});
+
+test('failed FTS updates roll back memory saves and consolidation', async t => {
+  const { memory, store } = await fixture(t);
+  const old = memory.saveMemory({ title: 'Durable fact', content: 'The original synthetic fact.' }).memory;
+  const episode = memory.saveMemory({ title: 'Old audit episode', content: 'An isolated maintenance operation.', kind: 'episode', importance: 0.2 }).memory;
+  store._stmt('UPDATE memories SET updated_at = ? WHERE id = ?').run('2020-01-01T00:00:00.000Z', episode.id);
+  store.db.exec('DROP TABLE memories_fts');
+  assert.throws(() => memory.saveMemory({ title: old.title, content: 'Replacement must not partly commit.' }), /memories_fts/);
+  assert.equal(memory.listMemories().memories.find(m => m.id === old.id).content, old.content);
+  assert.throws(() => memory.consolidateMemories(), /memories_fts/);
+  assert.ok(memory.listMemories().memories.some(m => m.id === episode.id));
+});
