@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildContext, normalizeContextMode, defaultPolicy } from '../src/context-builder.mjs';
-import { Store } from '../src/store.mjs';
-import { MemoryStore } from '../src/memory.mjs';
+import { Store, parseTemporalFilter } from '../src/store.mjs';
+import { MemoryStore, cosineSimilarity } from '../src/memory.mjs';
 import {
   compileInstructions,
   taskContextData,
@@ -354,6 +354,99 @@ test('Deep Recall 2.0: cross-chat BM25 transcript recall excludes clean slate & 
     assert.match(formatted, /Enabled scheduled jobs: Morning security audit/);
     assert.match(formatted, /Earlier sessions index \(75 more; use memory\.recall_chats for excerpts\)/);
     assert.match(formatted, /Session #100/);
+  } finally {
+    try { dbStore.close?.(); } catch {}
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Memory 4.0: chat_turns_fts, temporal filtering, 2-hop entity graph, and dense vector RRF', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'g0dc0d3-mem4-'));
+  const dbStore = new Store(dir);
+  try {
+    // 1. Temporal query parser
+    const refNow = Date.parse('2026-12-08T12:00:00Z');
+    const yest = parseTemporalFilter('what did we ship yesterday', refNow);
+    assert.ok(yest && yest.label === 'yesterday' && yest.beforeMs > yest.afterMs);
+    const iso = parseTemporalFilter('check notes from 2026-11-15', refNow);
+    assert.ok(iso && iso.label === '2026-11-15');
+    const last3 = parseTemporalFilter('bugs from last 3 days', refNow);
+    assert.ok(last3 && last3.afterMs === refNow - 3 * 86400000);
+
+    // 2. chat_turns_fts Porter stemming + temporal filtering + Clean Slate purge
+    const oldDate = new Date(refNow - 10 * 86400000).toISOString();
+    const yestDate = new Date(refNow - 30 * 3600000).toISOString();
+    dbStore.createTask({
+      ...baseTask({ id: 't-old', workspace: path.join(dir, 'w1'), status: 'completed', title: 'Old kernel work', objective: 'Old work', createdAt: oldDate, updatedAt: oldDate, lastMessageAt: oldDate }),
+    });
+    dbStore.appendEvent('t-old', 'model.response', {
+      response: { type: 'message', text: 'Optimized the WebGPU reduction kernel latency.' },
+    }, oldDate);
+    dbStore.createTask({
+      ...baseTask({ id: 't-yest', workspace: path.join(dir, 'w2'), status: 'completed', title: 'Recent UI work', objective: 'Recent work', createdAt: yestDate, updatedAt: yestDate, lastMessageAt: yestDate }),
+    });
+    dbStore.appendEvent('t-yest', 'model.response', {
+      response: { type: 'message', text: 'Optimized the WebGPU sidebar shader animation.' },
+    }, yestDate);
+    // Force persisted timestamps for deterministic temporal test
+    dbStore.db.prepare("UPDATE tasks SET data = json_set(data, '$.updatedAt', ?, '$.lastMessageAt', ?) WHERE id = ?").run(oldDate, oldDate, 't-old');
+    dbStore.db.prepare("UPDATE tasks SET data = json_set(data, '$.updatedAt', ?, '$.lastMessageAt', ?) WHERE id = ?").run(yestDate, yestDate, 't-yest');
+
+    // Porter stemming ("optimizing" -> "optimized") + temporal "last 3 days" should return only t-yest
+    const recentOnly = dbStore.searchPastConversations({
+      query: 'optimizing WebGPU last 3 days',
+      nowMs: refNow,
+    });
+    assert.equal(recentOnly.length, 1);
+    assert.equal(recentOnly[0].id, 't-yest');
+
+    // Removing from FTS on Clean Slate switch purges it immediately
+    dbStore.removeChatTurnsFromFts('t-yest');
+    const ftsLeft = dbStore.db.prepare("SELECT COUNT(*) AS n FROM chat_turns_fts WHERE task_id = 't-yest'").get().n;
+    assert.equal(Number(ftsLeft), 0);
+
+    // 3. Entity-Relation Knowledge Graph (multi-hop recall across notes sharing zero query words)
+    const mem = new MemoryStore(dbStore);
+    mem.saveMemory({
+      scope: 'global',
+      kind: 'episode',
+      title: 'Seatbelt sandbox fix',
+      content: 'Fixed Seatbelt profile denial inside HeliosRuntime.',
+      tags: ['Seatbelt', 'HeliosRuntime'],
+    });
+    const hopTarget = mem.saveMemory({
+      scope: 'global',
+      kind: 'decision',
+      title: 'Default inference model',
+      content: 'HeliosRuntime routes primary reasoning to QuantumLlama.',
+      tags: ['HeliosRuntime', 'QuantumLlama'],
+    });
+    const graphResults = mem.searchMemories({ query: 'Seatbelt', scope: 'global', limit: 10 }).memories;
+    assert.ok(
+      graphResults.some(m => m.id === hopTarget.memory.id),
+      '2-hop entity graph should discover QuantumLlama decision linked via HeliosRuntime',
+    );
+
+    // 4. Dense Vector Cosine + 4-Signal RRF (semantic synonym recall with zero lexical overlap)
+    assert.ok(Math.abs(cosineSimilarity([1, 0, 0, 0], [1, 0, 0, 0]) - 1) < 1e-6);
+    const ttlMem = mem.saveMemory({
+      scope: 'global',
+      kind: 'fact',
+      title: 'Auth token TTL',
+      content: 'Rotate JWT bearer keys every 15 minutes.',
+      tags: ['auth'],
+    });
+    assert.equal(mem.setEmbedding(ttlMem.memory.id, [0.95, 0.2, 0.1, 0.05], 'nomic-embed-text'), true);
+    const vecResults = mem.searchMemories({
+      query: 'login session expiry',
+      scope: 'global',
+      limit: 5,
+      queryVector: [0.94, 0.22, 0.09, 0.04],
+    }).memories;
+    assert.ok(
+      vecResults.some(m => m.id === ttlMem.memory.id && m.matchReason.includes('semantic-vector')),
+      'Dense vector cosine RRF should surface synonym memory with zero lexical overlap',
+    );
   } finally {
     try { dbStore.close?.(); } catch {}
     fs.rmSync(dir, { recursive: true, force: true });

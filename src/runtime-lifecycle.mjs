@@ -500,6 +500,9 @@ export class RuntimeLifecycleMixin {
       current.epoch += 1;
       return current;
     }, 'task.context_mode', { contextMode: normalized, source: 'owner' });
+    if (normalized === 'clean') {
+      try { this.store.removeChatTurnsFromFts?.(id); } catch {}
+    }
     for (const p of new Set(this.providers.values())) {
       try { p?.dropTaskSession?.(id)?.catch?.(() => {}); } catch {}
     }

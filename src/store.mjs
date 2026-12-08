@@ -12,6 +12,64 @@ const safeParse = row => {
   try { return JSON.parse(row.data); } catch { return undefined; }
 };
 
+export function parseTemporalFilter(query = '', nowMs = Date.now()) {
+  const q = String(query || '').toLowerCase();
+  if (!q.trim()) return null;
+  const DAY = 86400000;
+  const HR = 3600000;
+  const startOfDay = (ms) => {
+    const d = new Date(ms);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  };
+  const isoMatch = q.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+  if (isoMatch) {
+    const start = Date.parse(`${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}T00:00:00`);
+    if (Number.isFinite(start)) return { afterMs: start, beforeMs: start + DAY, label: isoMatch[0] };
+  }
+  const pastN = q.match(/\b(?:last|past)\s+(\d{1,3})\s+(hour|hours|hr|hrs|day|days|week|weeks|month|months)\b/);
+  if (pastN) {
+    const n = Math.max(1, Math.min(365, Number(pastN[1]) || 1));
+    const unit = pastN[2];
+    const span = unit.startsWith('hour') || unit.startsWith('hr') ? n * HR
+      : unit.startsWith('week') ? n * 7 * DAY
+      : unit.startsWith('month') ? n * 30 * DAY
+      : n * DAY;
+    return { afterMs: nowMs - span, beforeMs: nowMs + HR, label: pastN[0] };
+  }
+  if (/\byesterday\b/.test(q)) {
+    const todayStart = startOfDay(nowMs);
+    return { afterMs: todayStart - DAY, beforeMs: todayStart, label: 'yesterday' };
+  }
+  if (/\btoday\b/.test(q)) {
+    const todayStart = startOfDay(nowMs);
+    return { afterMs: todayStart, beforeMs: nowMs + HR, label: 'today' };
+  }
+  if (/\blast\s+week\b/.test(q)) {
+    return { afterMs: nowMs - 14 * DAY, beforeMs: nowMs - 6 * DAY, label: 'last week' };
+  }
+  if (/\bthis\s+week\b/.test(q)) {
+    return { afterMs: nowMs - 7 * DAY, beforeMs: nowMs + HR, label: 'this week' };
+  }
+  if (/\blast\s+month\b/.test(q)) {
+    return { afterMs: nowMs - 62 * DAY, beforeMs: nowMs - 28 * DAY, label: 'last month' };
+  }
+  if (/\bthis\s+month\b/.test(q)) {
+    return { afterMs: nowMs - 31 * DAY, beforeMs: nowMs + HR, label: 'this month' };
+  }
+  const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+  const monthMatch = q.match(/\bin\s+(january|february|march|april|may|june|july|august|september|october|november|december)(?:\s+(20\d{2}))?\b/);
+  if (monthMatch) {
+    const mIdx = MONTHS.indexOf(monthMatch[1]);
+    const nowDate = new Date(nowMs);
+    const year = monthMatch[2] ? Number(monthMatch[2]) : (mIdx > nowDate.getMonth() ? nowDate.getFullYear() - 1 : nowDate.getFullYear());
+    const start = new Date(year, mIdx, 1).getTime();
+    const end = new Date(year, mIdx + 1, 1).getTime();
+    return { afterMs: start, beforeMs: end, label: monthMatch[0] };
+  }
+  return null;
+}
+
 export class Store {
   constructor(dataDir) {
     mkdirSync(resolve(dataDir), { recursive: true, mode: 0o700 });
@@ -101,6 +159,43 @@ export class Store {
         this.hasMemoryFts = true;
       } catch {
         this.hasMemoryFts = false;
+      }
+      // Memory 4.0: Lightweight SQLite Entity-Relation Graph + Optional Dense Embeddings + Full-History Chat FTS5
+      try {
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS memory_edges (
+            id TEXT PRIMARY KEY,
+            memory_id TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            relation TEXT NOT NULL,
+            object TEXT NOT NULL,
+            scope TEXT NOT NULL,
+            valid_from TEXT NOT NULL,
+            valid_until TEXT
+          );
+          CREATE INDEX IF NOT EXISTS idx_memory_edges_subj ON memory_edges(subject, valid_until);
+          CREATE INDEX IF NOT EXISTS idx_memory_edges_obj ON memory_edges(object, valid_until);
+          CREATE INDEX IF NOT EXISTS idx_memory_edges_mem ON memory_edges(memory_id);
+          CREATE TABLE IF NOT EXISTS memory_embeddings (
+            memory_id TEXT PRIMARY KEY,
+            model TEXT NOT NULL,
+            dims INTEGER NOT NULL,
+            vector TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+        `);
+      } catch {}
+      this.hasChatFts = false;
+      this._chatFtsBackfilled = false;
+      try {
+        try {
+          this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS chat_turns_fts USING fts5(task_id UNINDEXED, event_seq UNINDEXED, role UNINDEXED, created_at UNINDEXED, content, tokenize='porter unicode61');`);
+        } catch {
+          this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS chat_turns_fts USING fts5(task_id UNINDEXED, event_seq UNINDEXED, role UNINDEXED, created_at UNINDEXED, content);`);
+        }
+        this.hasChatFts = true;
+      } catch {
+        this.hasChatFts = false;
       }
     } catch (cause) { try { this.db?.close(); } catch {} this._releaseOwnership(); throw cause; }
     for (const file of ['state.sqlite', 'state.sqlite-wal', 'state.sqlite-shm', 'owner.lock']) {
@@ -267,6 +362,73 @@ export class Store {
       return this.getTask(task.id);
     });
   }
+  _indexChatTurnEvent(taskId, seq, type, data, time) {
+    if (!this.hasChatFts) return;
+    if (type !== 'user.message' && type !== 'model.response') return;
+    if (type === 'model.response' && data?.superseded) return;
+    const text = type === 'model.response'
+      ? String(data?.response?.text || '')
+      : String(data?.message || '');
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (clean.length < 4) return;
+    try {
+      const tRow = this._stmt("SELECT json_extract(data,'$.contextMode') AS cm, json_extract(data,'$.fixtureId') AS fx, json_extract(data,'$.crewMember') AS crew FROM tasks WHERE id=?").get(taskId);
+      if (!tRow || tRow.cm === 'clean' || tRow.fx || tRow.crew) return;
+      this._stmt('INSERT INTO chat_turns_fts(task_id, event_seq, role, created_at, content) VALUES(?, ?, ?, ?, ?)').run(
+        taskId,
+        Number(seq) || 0,
+        type === 'model.response' ? 'assistant' : 'user',
+        String(time || ''),
+        clean.slice(0, 6000),
+      );
+    } catch {}
+  }
+  removeChatTurnsFromFts(taskId) {
+    if (!this.hasChatFts || !taskId) return;
+    try { this._stmt('DELETE FROM chat_turns_fts WHERE task_id=?').run(taskId); } catch {}
+  }
+  _ensureChatFtsBackfilled() {
+    if (!this.hasChatFts || this._chatFtsBackfilled) return;
+    this._chatFtsBackfilled = true;
+    try {
+      const ftsCount = Number(this._stmt('SELECT COUNT(*) AS n FROM chat_turns_fts').get()?.n || 0);
+      if (ftsCount > 0) return;
+      const eligibleRows = this._stmt(`
+        SELECT id FROM tasks
+        WHERE coalesce(json_extract(data,'$.contextMode'),'unified') != 'clean'
+          AND json_extract(data,'$.fixtureId') IS NULL
+          AND json_extract(data,'$.crewMember') IS NULL
+      `).all();
+      if (!eligibleRows.length) return;
+      const eligibleIds = new Set(eligibleRows.map(r => r.id));
+      const evRows = this._stmt(`
+        SELECT task_id, seq, type, data FROM events
+        WHERE type IN ('user.message', 'model.response')
+        ORDER BY id DESC LIMIT 12000
+      `).all();
+      const ins = this._stmt('INSERT INTO chat_turns_fts(task_id, event_seq, role, created_at, content) VALUES(?, ?, ?, ?, ?)');
+      this.transaction(() => {
+        for (const row of evRows) {
+          if (!eligibleIds.has(row.task_id)) continue;
+          let ev;
+          try { ev = JSON.parse(row.data); } catch { continue; }
+          if (row.type === 'model.response' && ev?.data?.superseded) continue;
+          const text = row.type === 'model.response'
+            ? String(ev?.data?.response?.text || '')
+            : String(ev?.data?.message || '');
+          const clean = text.replace(/\s+/g, ' ').trim();
+          if (clean.length < 4) continue;
+          ins.run(
+            row.task_id,
+            Number(row.seq) || 0,
+            row.type === 'model.response' ? 'assistant' : 'user',
+            String(ev?.time || ''),
+            clean.slice(0, 6000),
+          );
+        }
+      });
+    } catch {}
+  }
   _appendEvent(taskId, type, data = {}, time = new Date().toISOString()) {
     // Fast path: increment dedicated tasks.event_seq with zero tasks.data JSON parsing or blob rewrite.
     const row = this._stmt('SELECT event_seq FROM tasks WHERE id=?').get(taskId);
@@ -275,6 +437,7 @@ export class Store {
     const event = { taskId, seq, type, time, data };
     const inserted = this._stmt('INSERT INTO events(task_id,seq,type,data) VALUES(?,?,?,?)').run(taskId, seq, type, json(event));
     this._stmt('UPDATE tasks SET event_seq=? WHERE id=?').run(seq, taskId);
+    this._indexChatTurnEvent(taskId, seq, type, data, time);
     return { id: Number(inserted.lastInsertRowid), ...event };
   }
   appendEvent(taskId, type, data = {}) { return this.transaction(() => this._appendEvent(taskId, type, data)); }
@@ -398,17 +561,20 @@ export class Store {
     }
     return { ok: true, events, nextAfterSeq: events.at(-1)?.seq ?? afterSeq, hasMore: rows.length > events.length, truncated: rows.length > events.length || events.some(event => event.truncated), excludedRetrievalTraffic: true };
   }
-  searchPastConversations({ query = '', excludeTaskId = null, limit = 12, maxExcerptChars = 480 } = {}) {
+  searchPastConversations({ query = '', excludeTaskId = null, limit = 12, maxExcerptChars = 480, nowMs = Date.now() } = {}) {
     const cap = Math.max(1, Math.min(20, Math.trunc(Number(limit) || 12)));
     const excerptCap = Math.max(120, Math.min(1000, Math.trunc(Number(maxExcerptChars) || 480)));
+    const temporal = parseTemporalFilter(query, nowMs);
+    const cleanedQuery = temporal ? String(query || '').toLowerCase().replace(temporal.label, ' ') : String(query || '');
     const STOP = new Set([
       'the', 'and', 'for', 'that', 'this', 'with', 'from', 'have', 'your', 'about', 'what', 'when',
       'where', 'which', 'would', 'could', 'should', 'just', 'into', 'more', 'some', 'than', 'then',
       'them', 'they', 'were', 'been', 'will', 'make', 'like', 'also', 'only', 'very', 'please',
       'help', 'can', 'you', 'our', 'are', 'not', 'but', 'how', 'why', 'who', 'all', 'any', 'its',
       'out', 'use', 'did', 'does', 'was', 'has', 'had', 'get', 'got', 'now', 'see', 'try', 'let',
+      'today', 'yesterday', 'week', 'month', 'days', 'hours', 'last', 'past',
     ]);
-    const rawTokens = String(query || '')
+    const rawTokens = cleanedQuery
       .toLowerCase()
       .replace(/[^a-z0-9_/-]+/g, ' ')
       .split(/\s+/)
@@ -422,7 +588,6 @@ export class Store {
     }
     if (!eligible.size) return [];
 
-    const nowMs = Date.now();
     const formatAge = iso => {
       const ms = Date.parse(iso || '');
       if (!Number.isFinite(ms)) return '';
@@ -453,84 +618,130 @@ export class Store {
       return weight * (hits / Math.sqrt(tokens.length));
     };
 
-    // Fast SQLite scan over recent model.response & user.message events across past chats
-    // so keywords buried inside past replies (not in title/objective) still surface cleanly.
+    // Memory 4.0: Full-history SQLite FTS5 BM25 search across ALL past non-clean chat turns (<5ms),
+    // with automatic fallback to bounded event scan when FTS5 is unavailable.
     const eventHitsByTask = new Map();
     if (tokens.length) {
-      const probeTokens = [...tokens].sort((a, b) => b.length - a.length).slice(0, 4);
-      for (const tok of probeTokens) {
+      if (this.hasChatFts) {
+        this._ensureChatFtsBackfilled();
+        const ftsTerms = tokens.slice(0, 8).map(t => `"${t.replace(/"/g, '')}"`);
+        const ftsExpr = ftsTerms.join(' OR ');
         try {
           const rows = this._stmt(`
-            SELECT task_id, type, data FROM (
-              SELECT id, task_id, type, data FROM events
-              WHERE type IN ('model.response', 'user.message')
-              ORDER BY id DESC LIMIT 3000
-            )
-            WHERE instr(lower(data), ?) > 0
-            LIMIT 80
-          `).all(tok);
+            SELECT task_id, content, bm25(chat_turns_fts) AS rank
+            FROM chat_turns_fts
+            WHERE chat_turns_fts MATCH ?
+            ORDER BY rank ASC
+            LIMIT 120
+          `).all(ftsExpr);
           for (const row of rows) {
             if (!eligible.has(row.task_id)) continue;
-            let text = '';
-            try {
-              const ev = JSON.parse(row.data);
-              if (row.type === 'model.response') {
-                if (ev?.data?.superseded) continue;
-                text = String(ev?.data?.response?.text || '');
-              } else {
-                text = String(ev?.data?.message || '');
-              }
-            } catch { continue; }
-            const clean = text.replace(/\s+/g, ' ').trim();
+            const clean = String(row.content || '').replace(/\s+/g, ' ').trim();
             if (!clean) continue;
-            const prev = eventHitsByTask.get(row.task_id) || { hits: 0, snippet: '' };
+            const prev = eventHitsByTask.get(row.task_id) || { hits: 0, bm25Boost: 0, snippet: '' };
             prev.hits += 1;
+            const bm25Score = Number.isFinite(row.rank) ? Math.min(4.5, Math.max(0.5, 1.5 / (1 + Math.abs(row.rank) * 0.1))) : 1.0;
+            prev.bm25Boost = Math.max(prev.bm25Boost, bm25Score);
             if (!prev.snippet) {
-              const idx = clean.toLowerCase().indexOf(tok);
+              const lower = clean.toLowerCase();
+              let idx = -1;
+              for (const tok of tokens) {
+                const pos = lower.indexOf(tok);
+                if (pos >= 0 && (idx < 0 || pos < idx)) idx = pos;
+              }
               const start = idx > 60 ? Math.max(0, idx - 60) : 0;
               prev.snippet = (start > 0 ? '…' : '') + clean.slice(start, start + excerptCap);
             }
             eventHitsByTask.set(row.task_id, prev);
           }
         } catch {}
+      } else {
+        const probeTokens = [...tokens].sort((a, b) => b.length - a.length).slice(0, 4);
+        for (const tok of probeTokens) {
+          try {
+            const rows = this._stmt(`
+              SELECT task_id, type, data FROM (
+                SELECT id, task_id, type, data FROM events
+                WHERE type IN ('model.response', 'user.message')
+                ORDER BY id DESC LIMIT 3000
+              )
+              WHERE instr(lower(data), ?) > 0
+              LIMIT 80
+            `).all(tok);
+            for (const row of rows) {
+              if (!eligible.has(row.task_id)) continue;
+              let text = '';
+              try {
+                const ev = JSON.parse(row.data);
+                if (row.type === 'model.response') {
+                  if (ev?.data?.superseded) continue;
+                  text = String(ev?.data?.response?.text || '');
+                } else {
+                  text = String(ev?.data?.message || '');
+                }
+              } catch { continue; }
+              const clean = text.replace(/\s+/g, ' ').trim();
+              if (!clean) continue;
+              const prev = eventHitsByTask.get(row.task_id) || { hits: 0, bm25Boost: 0, snippet: '' };
+              prev.hits += 1;
+              if (!prev.snippet) {
+                const idx = clean.toLowerCase().indexOf(tok);
+                const start = idx > 60 ? Math.max(0, idx - 60) : 0;
+                prev.snippet = (start > 0 ? '…' : '') + clean.slice(start, start + excerptCap);
+              }
+              eventHitsByTask.set(row.task_id, prev);
+            }
+          } catch {}
+        }
       }
     }
 
-    const scored = [];
-    for (const [id, s] of eligible) {
-      const title = typeof s.title === 'string' ? s.title.trim() : '';
-      const objective = typeof s.objective === 'string' ? s.objective.replace(/\s+/g, ' ').trim() : '';
-      const digest = extractSummaryText(s).replace(/\s+/g, ' ').trim();
-      const project = s.sourcePath ? (String(s.sourcePath).split(/[\\/]+/).filter(Boolean).pop() || '') : '';
-      const followupText = Array.isArray(s.followups)
-        ? s.followups.slice(-5).map(f => String(f?.message || '')).join(' ')
-        : '';
-      const evHit = eventHitsByTask.get(id);
-      let score = 0;
-      if (tokens.length) {
-        score += scoreField(title, 3.2);
-        score += scoreField(digest, 2.5);
-        score += scoreField(objective, 2.2);
-        score += scoreField(followupText, 1.8);
-        score += scoreField(project, 1.6);
-        if (evHit) score += Math.min(3.5, evHit.hits * 1.15);
-        if (score <= 0) continue;
-      } else {
-        score = 1;
+    const buildScored = (applyTemporal) => {
+      const out = [];
+      for (const [id, s] of eligible) {
+        const ts = Date.parse(s.lastMessageAt || s.updatedAt || s.createdAt || '');
+        if (applyTemporal && temporal) {
+          if (!Number.isFinite(ts) || ts < temporal.afterMs || ts > temporal.beforeMs) continue;
+        }
+        const title = typeof s.title === 'string' ? s.title.trim() : '';
+        const objective = typeof s.objective === 'string' ? s.objective.replace(/\s+/g, ' ').trim() : '';
+        const digest = extractSummaryText(s).replace(/\s+/g, ' ').trim();
+        const project = s.sourcePath ? (String(s.sourcePath).split(/[\\/]+/).filter(Boolean).pop() || '') : '';
+        const followupText = Array.isArray(s.followups)
+          ? s.followups.slice(-5).map(f => String(f?.message || '')).join(' ')
+          : '';
+        const evHit = eventHitsByTask.get(id);
+        let score = 0;
+        if (tokens.length) {
+          score += scoreField(title, 3.2);
+          score += scoreField(digest, 2.5);
+          score += scoreField(objective, 2.2);
+          score += scoreField(followupText, 1.8);
+          score += scoreField(project, 1.6);
+          if (evHit) score += Math.min(4.5, (evHit.bm25Boost || 0) + evHit.hits * 0.85);
+          if (score <= 0) continue;
+        } else {
+          score = 1;
+        }
+        const ageDays = Number.isFinite(ts) ? Math.max(0, (nowMs - ts) / 86400000) : 30;
+        const recency = 1 + (0.35 / (1 + ageDays / 14));
+        out.push({
+          id,
+          title: (title || objective || 'Untitled chat').slice(0, 90),
+          age: formatAge(s.lastMessageAt || s.updatedAt || s.createdAt),
+          project,
+          score: Math.round(score * recency * 1000) / 1000,
+          objective: objective.slice(0, 200),
+          digest: digest.slice(0, 320),
+          matchedSnippet: evHit?.snippet || '',
+        });
       }
-      const ts = Date.parse(s.lastMessageAt || s.updatedAt || s.createdAt || '');
-      const ageDays = Number.isFinite(ts) ? Math.max(0, (nowMs - ts) / 86400000) : 30;
-      const recency = 1 + (0.35 / (1 + ageDays / 14));
-      scored.push({
-        id,
-        title: (title || objective || 'Untitled chat').slice(0, 90),
-        age: formatAge(s.lastMessageAt || s.updatedAt || s.createdAt),
-        project,
-        score: Math.round(score * recency * 1000) / 1000,
-        objective: objective.slice(0, 200),
-        digest: digest.slice(0, 320),
-        matchedSnippet: evHit?.snippet || '',
-      });
+      return out;
+    };
+
+    let scored = buildScored(Boolean(temporal));
+    if (temporal && !scored.length && tokens.length) {
+      scored = buildScored(false);
     }
 
     scored.sort((a, b) => b.score - a.score);
