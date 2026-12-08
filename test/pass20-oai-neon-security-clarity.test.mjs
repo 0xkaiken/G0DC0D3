@@ -44,10 +44,10 @@ test('pass20 (OAI & Neon Protocol): wire-protocol guards for Responses reasoning
   ]);
   const providersMjs = `${providersHttpMjs}\n${providersCliMjs}`;
 
-  assert.ok(providersMjs.includes("body.reasoning = { effort: apiEffort, summary: 'auto' }"), 'OpenAI Responses must request reasoning summaries');
+  // Reasoning summaries and Gemini thinking controls are covered at the request
+  // boundary in reasoning-policy.test.mjs, independent of helper placement.
   assert.ok(providersMjs.includes("!privacy?.ephemeralSession && !privacy?.strictZdr"), 'prompt_cache_key must check ephemeralSession & strictZdr');
   assert.ok(providersMjs.includes("const formatThinking = value =>"), 'formatThinking must be module-scoped so CodexProvider.turn() never throws ReferenceError');
-  assert.ok(providersMjs.includes("thinking_config: { include_thoughts: true, thinking_level: gLevel }"), 'Direct Gemini 3/4 OpenAI-compat must send thinking_config');
   assert.ok(!providersMjs.includes('thought_signature.slice(0, 8192)') && !providersMjs.includes('rawSig.slice(0, 8192)'), 'thoughtSignature must not truncate at 8192 bytes');
   assert.ok(providersMjs.includes('const modelHasEffortSuffix = /(?:-(?:low|medium|high|xhigh|minimal))$/i.test'), 'AntigravityCliProvider must not downgrade -high/-xhigh Neon models to medium');
   assert.ok(providersMjs.includes("attachmentsSig !== cached?.attachmentsSig"), 'AntigravityCliProvider must forward Turn 2+ user image attachments to warm ACP sessions');

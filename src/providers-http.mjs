@@ -35,6 +35,7 @@ import {
   createAcpSandboxHandlers
 } from './acp-client.mjs';
 import { parametersFor, parameterLimits } from './conversation-controls.mjs';
+import { applyReasoningPolicy, catalogReasoningEffort } from './provider-reasoning.mjs';
 import { assertToolCallBatch, MAX_TOOL_CALLS_PER_RESPONSE } from './tool-batch.mjs';
 
 export { compilePrompt, compileInstructions, compileTaskContext, inspectPrompt, PROMPT_VERSION, PERSONAS } from './prompts.mjs';
@@ -1146,7 +1147,8 @@ export class HttpProvider {
       }
       const contMessages = [...msgs, { role: 'assistant', content: partialText }, { role: 'user', content: AUTO_CONTINUE_PROMPT }];
       const boosted = Math.min(choice.maxOutputTokensCeiling || 65536, Math.max(choice.maxOutputTokens * 2, 32768));
-      return this.plainChat({ ...choice, maxOutputTokens: boosted }, contMessages, signal, context.task.generation, opts);
+      const reasoningEffort = catalogReasoningEffort(choice.supportsReasoning, context.task?.effort, opts.requestProfile?.reasoningCap);
+      return this.plainChat({ ...choice, maxOutputTokens: boosted }, contMessages, signal, context.task.generation, { ...opts, ...(reasoningEffort ? { reasoningEffort } : {}) });
     };
     choice.proposePatch = (input, opts) => this.proposePatch(input, opts, choice);
     choice.turn = (context, opts = {}) => this.catalogChat(choice, context, opts.signal, opts);
@@ -1192,16 +1194,7 @@ export class HttpProvider {
       }
     }
     const injected = applyMessageInjections(msgs, context.task?.fixtureId ? null : context.transparency, { allowAssistantPrefill: true });
-    const baseReasoningEffort = choice.supportsReasoning
-      ? (effort === 'fast' ? 'low' : effort === 'high' || effort === 'max' ? 'high' : undefined)
-      : undefined;
-    const reasoningEffort = !choice.supportsReasoning
-      ? undefined
-      : reasoningCap === 'low'
-        ? 'low'
-        : reasoningCap === 'medium'
-          ? undefined
-          : baseReasoningEffort;
+    const reasoningEffort = catalogReasoningEffort(choice.supportsReasoning, effort, reasoningCap);
     return this.plainChat(effectiveChoice, injected.messages, signal, context.task.generation, { ...opts, ...(tools ? { tools, aliases } : {}), ...(reasoningEffort ? { reasoningEffort } : {}), ...(injected.rawPrefill ? { prefill: injected } : {}) });
   }
   async plainChat(choice, messages, signal, input = {}, opts = {}) {
@@ -1759,54 +1752,16 @@ export class HttpProvider {
       delete body.max_tokens;
     }
     const taskEffort = String(context.task?.effort || 'medium').toLowerCase();
-    const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|claude[-_.]?(?:3[.-]7|4)|gemini[-_.]?(?:2\.5|3|4)|glm[-_.]?5|qwen[-_.]?[34]|kimi[-_.]?k2|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
-    const supportsXhigh = /(?:gpt-5\.[234]|gpt-6)/i.test(String(this.model || ''));
     if (this.protocol === 'openai-responses' && context.task?.id && !privacy?.ephemeralSession && !privacy?.strictZdr) {
       body.prompt_cache_key = `g0d:${String(context.task.id).slice(0, 48)}`;
     }
     if (this.tier === 'local' && this.protocol === 'openai-chat' && !privacy?.ephemeralSession && !privacy?.strictZdr) {
       body.cache_prompt = true;
     }
-    if (isReasoningModel) {
-      const baseApiEffort = taskEffort === 'fast' ? 'low' : taskEffort === 'max' ? (supportsXhigh ? 'xhigh' : 'high') : taskEffort === 'high' ? 'high' : 'medium';
-      const apiEffort = profile.reasoningCap === 'low' ? 'low' : profile.reasoningCap === 'medium' ? 'medium' : baseApiEffort;
-      if (this.protocol === 'openai-responses' && !body.reasoning) {
-        body.reasoning = { effort: apiEffort, summary: 'auto' };
-      } else if (this.protocol === 'anthropic' && !body.thinking && (taskEffort === 'high' || taskEffort === 'max') && !prefillMeta?.rawPrefill && maxOutputTokens >= 4096 && (!nativeReplay || nativeReplay.allToolTurnsHaveSignedThinking !== false)) {
-        const budget = taskEffort === 'max'
-          ? Math.min(24576, Math.floor(maxOutputTokens * 0.6))
-          : Math.min(8192, Math.floor(maxOutputTokens * 0.4));
-        if (budget >= 1024) {
-          body.thinking = { type: 'enabled', budget_tokens: budget };
-          delete body.temperature;
-          delete body.top_p;
-        }
-      } else if (this.protocol === 'openai-chat') {
-        const isDirectGemini34 = /generativelanguage\.googleapis\.com/i.test(this.baseUrl) && /gemini[-_.]?(?:3|4)/i.test(String(this.model || ''));
-        if (isDirectGemini34) {
-          const gLevel = apiEffort === 'low' ? 'low' : apiEffort === 'medium' ? 'medium' : 'high';
-          body.extra_body = { ...(body.extra_body || {}), google: { ...(body.extra_body?.google || {}), thinking_config: { include_thoughts: true, thinking_level: gLevel } } };
-        } else if (this.tier === 'local' && taskEffort === 'fast') {
-          body.chat_template_kwargs = { ...(body.chat_template_kwargs || {}), enable_thinking: false };
-          body.reasoning_budget = 0;
-          // Positive integer required for mlx_vlm/SGLang AND omit top-level enable_thinking: false:
-          // in mlx_vlm, ThinkingBudgetCriteria initializes `in_thinking = enable_thinking and prompt_preopens_thinking`,
-          // so sending enable_thinking:false disables the token counter on templates that pre-open <think>.
-          body.thinking_budget = 128;
-        } else if (this.tier === 'local' && taskEffort === 'medium') {
-          body.reasoning_budget = 2048;
-          body.thinking_budget = 2048;
-        } else if (this.tier === 'local' && taskEffort === 'high') {
-          body.reasoning_budget = 8192;
-          body.thinking_budget = 8192;
-          if (!body.reasoning_effort) body.reasoning_effort = 'high';
-        } else if (apiEffort !== 'medium' && !body.reasoning_effort) {
-          body.reasoning_effort = apiEffort === 'xhigh' ? 'high' : apiEffort;
-        }
-      }
-    }
     const effectiveCtxForClamp = this.contextWindow || (this.tier === 'local' ? this.modelMetadata?.contextWindow : null);
     if (effectiveCtxForClamp) clampMaxTokensToContextWindow(body, effectiveCtxForClamp, this.protocol);
+    applyReasoningPolicy(this, body, { effort: taskEffort, reasoningCap: profile.reasoningCap,
+      allowThinking: !prefillMeta?.rawPrefill && (!nativeReplay || nativeReplay.allToolTurnsHaveSignedThinking !== false) });
     const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
     if(onDelta){
       body.stream=true;
@@ -2415,6 +2370,7 @@ export class HttpProvider {
     }
     const effectiveCtxForClamp = this.contextWindow || (this.tier === 'local' ? this.modelMetadata?.contextWindow : null);
     if (effectiveCtxForClamp) clampMaxTokensToContextWindow(body, effectiveCtxForClamp, this.protocol);
+    applyReasoningPolicy(this, body, { effort: context.task?.effort, reasoningCap: profile.reasoningCap });
     const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
     if (onDelta) {
       body.stream = true;
