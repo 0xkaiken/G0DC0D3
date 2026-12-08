@@ -8,6 +8,7 @@ import { runCommand, sandboxProfile, isSandboxSupportedPlatform } from '../src/r
 import { callMcpServerTool, probeMcpServer } from '../src/mcp-registry.mjs';
 import { ProcessDaemonPool } from '../src/process-daemons.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { waitFor } from './helpers/wait-for.mjs';
 
 async function fixture(t) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-boundary-')));
@@ -136,8 +137,12 @@ test('background jobs share scoped network and filesystem enforcement and stop c
   await fs.writeFile(path.join(workspace, 'daemon.cjs'), `const fs=require('node:fs');try{fs.readFileSync(${JSON.stringify(outside)});console.log('LEAK');}catch{console.log('BLOCKED');}setInterval(()=>{},1000);`);
   const started = await pool.start(task, { command: 'node daemon.cjs', waitMs: 300 }, { privacy: { scopeAllow: ['example.invalid'] } });
   assert.equal(started.networkMode, 'scoped');
-  assert.match(started.stdout, /BLOCKED/);
-  assert.doesNotMatch(started.stdout, /LEAK/);
+  const observed = await waitFor(() => {
+    const logs = pool.logs(task.id, { processId: started.processId });
+    return logs.stdout || !logs.running ? logs : null;
+  }, 'background fixture output');
+  assert.match(observed.stdout, /BLOCKED/);
+  assert.doesNotMatch(observed.stdout, /LEAK/);
   await pool.stop(task.id, { processId: started.processId });
   assert.equal(pool.logs(task.id, { processId: started.processId }).running, false);
 });

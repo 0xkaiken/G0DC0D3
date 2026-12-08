@@ -18,7 +18,10 @@ test('first-run local setup, separate recall control and storage disclosure work
   await pool.open(id, { url: root + '/', viewport: { width: 1100, height: 800 } });
   await waitFor(() => evaluate(`Boolean(window.G0DApp && !refreshing && document.querySelector('#setup-dialog[open]'))`), 'first-run setup');
   await pool.act(id, { action: 'click', selector: '#setup-local' });
-  await waitFor(() => evaluate(`document.querySelector('#settings-dialog').open && document.activeElement.id === 'local-model-url'`), 'local model form focused');
+  await waitFor(() => evaluate(`document.querySelector('#settings-dialog').open && document.activeElement.id === 'local-model-url'`), 'local model form focused').catch(async error => {
+    error.message += `: ${JSON.stringify(await evaluate(`({ settingsOpen: document.querySelector('#settings-dialog').open, setupOpen: document.querySelector('#setup-dialog').open, active: document.activeElement?.id, localVisible: document.querySelector('#local-model-url')?.checkVisibility() })`))}`;
+    throw error;
+  });
   assert.equal(app.runtime.providers.size, 0);
   assert.deepEqual(app.runtime.getGlobalPermissions(), permissions);
   await pool.evaluate(id, { expression: `openSettings('tools')` });

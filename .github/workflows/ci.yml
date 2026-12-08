@@ -66,6 +66,9 @@ jobs:
             sudo apt-get update && sudo apt-get install -y chromium || sudo apt-get install -y chromium-browser
           fi
 
+      - name: Run contained browser workflow smoke
+        run: npm run smoke:browser
+
       - name: Run 20-layer deep browser UX, live thinking & WCAG smoke gauntlet
         run: npm run smoke:deep
 

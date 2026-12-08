@@ -29,6 +29,7 @@
     "bench": "node bench/run.mjs",
     "bench:self-opt": "node --import ./test/helpers/isolated-home.mjs bench/self-opt-eval.mjs",
     "smoke": "node --import ./test/helpers/isolated-home.mjs bench/smoke-e2e.mjs",
+    "smoke:browser": "node --import ./test/helpers/isolated-home.mjs bench/smoke-browser.mjs",
     "smoke:features": "node --import ./test/helpers/isolated-home.mjs bench/smoke-features.mjs",
     "smoke:deep": "node --import ./test/helpers/isolated-home.mjs bench/smoke-deep.mjs",
     "smoke:conclave-workflows": "node --import ./test/helpers/isolated-home.mjs bench/smoke-conclave-workflows.mjs",

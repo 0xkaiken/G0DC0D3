@@ -163,10 +163,10 @@ test('Chromium: clickable single/multi choices, custom input, refresh, keyboard,
     assert.equal(await evaluate(`document.querySelector('#question-banner input[type=radio]').getBoundingClientRect().width <= 20`), true);
     const db = '[data-question-id="db"]';
     const checks = '[data-question-id="checks"]';
-    await act({ action: 'click', selector: `${db} input[type=radio]` });
+    await act({ action: 'click', selector: `${db} input[value="SQLite (Recommended)"]` });
     await act({ action: 'type', selector: `${db} .question-other-input`, text: 'DuckDB', clear: true });
     assert.equal(await evaluate(`document.querySelectorAll('${db} input:checked').length`), 0);
-    await act({ action: 'click', selector: `${db} input[type=radio]` });
+    await act({ action: 'click', selector: `${db} input[value="SQLite (Recommended)"]` });
     assert.equal(await evaluate(`document.querySelector('${db} .question-other-input').value === ''`), true);
     await act({ action: 'press', key: 'ArrowRight' });
     assert.equal(await evaluate(`document.querySelector('${db} input:checked').value === 'PostgreSQL'`), true);
@@ -186,7 +186,7 @@ test('Chromium: clickable single/multi choices, custom input, refresh, keyboard,
     assert.deepEqual(seen.get(task.id).answers, normalizeQuestionAnswers(questions, [{ id: 'db', selected: ['PostgreSQL'] }, answers[1]]));
     const skipTask = await server.ask();
     await evaluate(`selectTask(${JSON.stringify(skipTask.id)}).then(() => true)`);
-    await act({ action: 'click', selector: `${db} input[type=radio]` });
+    await act({ action: 'click', selector: `${db} input[value="SQLite (Recommended)"]` });
     await act({ action: 'click', selector: '#question-skip-btn' });
     await until(() => seen.has(skipTask.id));
     assert.equal(seen.get(skipTask.id).answered, false);

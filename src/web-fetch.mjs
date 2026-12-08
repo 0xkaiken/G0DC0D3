@@ -330,42 +330,58 @@ function decodeHtmlEntities(str) {
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&#x27;/gi, "'")
+    .replace(/&apos;|&#39;|&#x27;/gi, "'")
     .replace(/&nbsp;/gi, ' ')
-    .replace(/&#(\d+);/g, (_, n) => {
-      const code = Number(n);
+    .replace(/&#(x[0-9a-f]+|\d+);/gi, (_, n) => {
+      const code = /^x/i.test(n) ? parseInt(n.slice(1), 16) : Number(n);
       return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : '';
     });
 }
 
+function htmlAttribute(attrs, name) {
+  // Attribute order, quote style and extra class tokens vary between provider templates.
+  for (const match of attrs.matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g)) {
+    if (match[1].toLowerCase() === name) return decodeHtmlEntities(match[2] ?? match[3] ?? match[4] ?? '');
+  }
+  return '';
+}
+
+function hasHtmlClass(attrs, name) {
+  return htmlAttribute(attrs, 'class').split(/\s+/).includes(name);
+}
+
 function unwrapSearchHref(rawHref) {
-  const cleaned = decodeHtmlEntities(rawHref).trim();
   try {
-    const u = new URL(cleaned.startsWith('//') ? 'https:' + cleaned : cleaned, 'https://html.duckduckgo.com');
-    const uddg = u.searchParams.get('uddg');
-    if (uddg && /^https?:\/\//i.test(uddg)) return uddg;
-    if (/^https?:\/\//i.test(u.href) && !u.hostname.endsWith('duckduckgo.com')) return u.href;
-  } catch {}
-  return /^https?:\/\//i.test(cleaned) ? cleaned : '';
+    const u = new URL(rawHref, 'https://html.duckduckgo.com');
+    const providerHost = u.hostname === 'duckduckgo.com' || u.hostname.endsWith('.duckduckgo.com');
+    const isRedirect = providerHost && /^\/l\/?$/.test(u.pathname);
+    const target = isRedirect ? new URL(u.searchParams.get('uddg') || '') : u;
+    return ['http:', 'https:'].includes(target.protocol) && !target.username && !target.password && target.href.length <= 2048 ? target.href : '';
+  } catch { return ''; }
 }
 
 export function parseDuckDuckGoHtml(html, limit = 6) {
   const results = [];
+  const seen = new Set();
   const raw = String(html || '');
-  const blocks = raw.split(/class="result\b[^"]*"/i).slice(1);
-  for (const block of blocks) {
-    if (results.length >= limit) break;
-    const linkMatch = /class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(block)
-      || /href="([^"]+)"[^>]*class="result__a"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
-    if (!linkMatch) continue;
-    const url = unwrapSearchHref(linkMatch[1]);
-    const title = decodeHtmlEntities(linkMatch[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
-    if (!url || !title) continue;
-    const snipMatch = /class="result__snippet"[^>]*>([\s\S]*?)<\/(?:a|div|span)>/i.exec(block);
-    const snippet = snipMatch
-      ? decodeHtmlEntities(snipMatch[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 420)
-      : '';
-    results.push({ title: title.slice(0, 200), url: url.slice(0, 1024), snippet });
+  const links = [...raw.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)]
+    .filter(match => hasHtmlClass(match[1], 'result__a'));
+  for (let i = 0; i < links.length && results.length < limit; i++) {
+    const link = links[i];
+    const url = unwrapSearchHref(htmlAttribute(link[1], 'href'));
+    const title = decodeHtmlEntities(link[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    if (!url || !title || seen.has(url)) continue;
+    const tail = raw.slice(link.index + link[0].length, links[i + 1]?.index ?? raw.length);
+    let snippet = '';
+    for (const tag of tail.matchAll(/<(a|div|span)\b([^>]*)>/gi)) {
+      if (!hasHtmlClass(tag[2], 'result__snippet')) continue;
+      const rest = tail.slice(tag.index + tag[0].length);
+      const end = rest.search(new RegExp(`</${tag[1]}\\s*>`, 'i'));
+      if (end >= 0) snippet = decodeHtmlEntities(rest.slice(0, end).replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 420);
+      break;
+    }
+    seen.add(url);
+    results.push({ title: title.slice(0, 200), url, snippet });
   }
   return results;
 }
@@ -390,7 +406,7 @@ export async function safeWebSearch({ query, limit = 6 } = {}, { privacy = DEFAU
   const endpoint = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(safeQuery)}`;
   const timeout = AbortSignal.timeout(15000);
   const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  onOutbound?.({ providerId: 'web.search', host: 'html.duckduckgo.com', protocol: 'https', zdrClass: 'web-search', zdrFlags: ['zero-tracking-search'], secretsRedacted: redactedQ.count, blocked: false });
+  onOutbound?.({ providerId: 'web.search', host: 'html.duckduckgo.com', protocol: 'https', zdrClass: 'web-search', zdrFlags: ['duckduckgo-html'], secretsRedacted: redactedQ.count, blocked: false });
   const res = await fetchImpl(endpoint, {
     method: 'GET',
     redirect: 'manual',

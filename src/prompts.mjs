@@ -390,13 +390,13 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, networkEnab
   if (set.has('browser.open')) {
     const canAct = set.has('browser.act');
     lines.push(
-      `- Browser (${[...set].filter(n => n.startsWith('browser.')).join(', ')}): ephemeral isolated Chromium (localhost works even in Local-Only; never pass file://). Flow: browser.open({ url }) -> inspect element refs (e1, e2…) & consoleErrors${canAct ? ' -> browser.act using ref first (fallback to selector/coords), verify with browser.eval/browser.screenshot' : ' -> re-read via browser.snapshot/browser.screenshot'} -> browser.close({}) when done. Fix any consoleErrors you observe.`
+      `- Browser (${[...set].filter(n => n.startsWith('browser.')).join(', ')}): ephemeral isolated Chromium (localhost works even in Local-Only; never pass file://). Flow: browser.open({ url }) -> inspect exact element refs & consoleErrors${canAct ? ' -> browser.act using ref first (copy an observed ref exactly; or use a unique selector/coords), verify the visible result with browser.snapshot/browser.screenshot' : ' -> re-read via browser.snapshot/browser.screenshot'} -> browser.close({}) when done. Refresh the snapshot for stale refs; handle covered controls before retrying. elementsTruncated means some controls were omitted. Diagnose consoleErrors that affect the requested task.`
     );
   }
   if (set.has('web.search') || set.has('web.fetch')) {
     const names = ['web.search', 'web.fetch'].filter(n => set.has(n)).join(' / ');
     lines.push(
-      `- Web (${names}): live internet access is available (independent of shell execution.network, unless Local-Only Airgap is enabled). Search first, then batch parallel web.fetch calls on the best URLs${set.has('browser.open') ? ' (or browser.open for JS-rendered/interactive pages)' : ''}; synthesize as soon as evidence is sufficient.`
+      `- Web (${names}): live internet access is available (independent of shell execution.network, unless Local-Only Airgap is enabled). Fetch a supplied URL directly; search to discover sources, then batch parallel web.fetch calls on the best URLs${set.has('browser.open') ? ' (or browser.open for JS-rendered/interactive pages)' : ''}; synthesize as soon as evidence is sufficient.`
     );
   }
   if (set.has('agent.spawn')) {
