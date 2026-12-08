@@ -2395,6 +2395,7 @@ function renderEmpty() {
 }
 
 async function selectTask(id) {
+  if (typeof closeAllPopovers === 'function') closeAllPopovers();
   rememberTaskScroll();
   window.G0DLoops?.close?.({ silent: true });
   window.G0DSplit?.close?.();

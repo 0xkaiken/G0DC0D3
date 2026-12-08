@@ -669,6 +669,7 @@ function antigravityContractSignature(context) {
     constraints: task.constraints || [],
     planMode: Boolean(task.planMode),
     effort: task.effort || 'medium',
+    contextMode: task.contextMode || 'unified',
     execution: task.execution || null,
     checks: (task.checks || []).map(c => ({ name: c?.name, command: c?.command })),
     persona: task.persona || 'plinian',
@@ -1533,6 +1534,7 @@ export class AcpHarnessProvider {
         privacy: { localOnly: Boolean(activePrivacy?.localOnly), redactOutboundSecrets: activePrivacy?.redactOutboundSecrets !== false, scopeAllow: activePrivacy?.scopeAllow || [], scopeDeny: activePrivacy?.scopeDeny || [] },
         model: this.model || null,
         effort: task.effort || this.cliSettings?.reasoningEffort || null,
+        contextMode: task.contextMode || 'unified',
         objective: task.objective || '',
         constraints: task.constraints || [],
       })).digest('hex');

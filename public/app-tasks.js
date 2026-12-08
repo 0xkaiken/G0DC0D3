@@ -1317,6 +1317,10 @@ function closeAllPopovers(exceptId = null) {
     $('#effort-popover')?.classList.add('hidden');
     $('#composer-effort')?.setAttribute('aria-expanded', 'false');
   }
+  if (exceptId !== 'context-popover') {
+    $('#context-popover')?.classList.add('hidden');
+    $('#composer-context-mode')?.setAttribute('aria-expanded', 'false');
+  }
   if (exceptId !== 'project-popover') {
     $('#project-popover')?.classList.add('hidden');
     $('#composer-project')?.setAttribute('aria-expanded', 'false');
@@ -1455,6 +1459,7 @@ function chooseTab(name, { rememberScroll = true } = {}) {
 }
 
 function newConversation({ keepPendingProject = false } = {}) {
+  if (typeof closeAllPopovers === 'function') closeAllPopovers();
   rememberTaskScroll();
   window.G0DLoops?.close?.({ silent: true });
   window.G0DSplit?.close?.();

@@ -91,10 +91,12 @@ export function normalizeEffort(effort = 'medium') {
   return val;
 }
 
-export const CONTEXT_MODES = Object.freeze(['unified', 'clean']);
+export const CONTEXT_MODES = Object.freeze(['clean', 'minimal', 'unified', 'full']);
 
 export function normalizeContextMode(mode = 'unified') {
   const value = String(mode || 'unified').trim().toLowerCase();
+  if (value === 'balanced') return 'unified';
+  if (value === 'deep') return 'full';
   return CONTEXT_MODES.includes(value) ? value : 'unified';
 }
 
@@ -631,8 +633,8 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     snapshotHash,
     manifest,
     learning: isCleanSlate ? null : learningContext(learning, task.policy.learning !== false),
-    memories: !task.fixtureId && !isCleanSlate && Array.isArray(memories) ? memories : [],
-    unifiedContext: !task.fixtureId && !isCleanSlate && unifiedContext ? unifiedContext : null
+    memories: !task.fixtureId && !isCleanSlate && Array.isArray(memories) ? [...memories] : [],
+    unifiedContext: !task.fixtureId && !isCleanSlate && normalizeContextMode(task.contextMode) !== 'minimal' && unifiedContext ? unifiedContext : null
   };
   if (!task.fixtureId && Array.isArray(files) && files.length) {
     const detectedStack = detectWorkspaceStack(files);
@@ -689,6 +691,21 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     && !recent.some(ev => ev?.type === 'model.response' && !ev.data?.superseded && ev.data?.providerId && provider.id && ev.data.providerId !== provider.id)
   );
   context.nativePrefixStable = nativePrefixStable;
+  // Cap optional Deep Recall / Unified Context to ≤25% of byteLimit so small-window models (16K–32K)
+  // always retain room for conversation history and workspace files.
+  const optionalMemoryBudget = Math.max(2048, Math.floor(byteLimit * 0.25));
+  const optionalMemoryBytes = () => size(context.memories) + (context.unifiedContext ? size(context.unifiedContext) : 0);
+  if (optionalMemoryBytes() > optionalMemoryBudget) {
+    while (context.memories.length > 3 && optionalMemoryBytes() > optionalMemoryBudget) {
+      context.memories.pop();
+    }
+    if (context.unifiedContext && optionalMemoryBytes() > optionalMemoryBudget) {
+      context.unifiedContext = null;
+    }
+    while (context.memories.length > 0 && optionalMemoryBytes() > optionalMemoryBudget) {
+      context.memories.pop();
+    }
+  }
   const included = new Set();
   // O(N) incremental byte accounting instead of O(N^2) full-context JSON.stringify per event/file
   let approxBytes = size(context);
@@ -910,6 +927,18 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     reconcileNativeToolPairs();
     refreshManifest();
     exactBytes = size(context);
+  }
+  if (exactBytes > byteLimit && context.unifiedContext) {
+    context.unifiedContext = null;
+    refreshManifest();
+    exactBytes = size(context);
+  }
+  if (exactBytes > byteLimit && context.memories.length) {
+    while (exactBytes > byteLimit && context.memories.length) {
+      context.memories.pop();
+      refreshManifest();
+      exactBytes = size(context);
+    }
   }
   if (exactBytes > byteLimit) {
     for (const file of [...context.files].sort((a, b) => {

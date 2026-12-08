@@ -7,19 +7,19 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.3.8-7c3aed?style=flat-square" alt="v0.3.8">
-  <img src="https://img.shields.io/badge/platform-macOS_12%2B_%7C_Linux_(bwrap)-111111?style=flat-square" alt="macOS 12+ and Linux">
+  <img src="https://img.shields.io/badge/version-v0.3.9-7c3aed?style=flat-square" alt="v0.3.9">
+  <img src="https://img.shields.io/badge/platform-macOS_12%2B_%7C_Linux_(bwrap)_%7C_Windows-111111?style=flat-square" alt="macOS 12+, Linux, and Windows">
   <img src="https://img.shields.io/badge/runtime-Node_22.13%2B-339933?style=flat-square" alt="Node.js 22.13+">
   <img src="https://img.shields.io/badge/npm_deps-0-d97706?style=flat-square" alt="Zero npm dependencies">
   <img src="https://img.shields.io/badge/telemetry-ZERO-dc2626?style=flat-square" alt="Zero Telemetry">
-  <img src="https://img.shields.io/badge/tests-470%2B_passing-16a34a?style=flat-square" alt="470+ tests passing">
+  <img src="https://img.shields.io/badge/tests-795%2B_passing-16a34a?style=flat-square" alt="795+ tests passing">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/godmode-dark.png" alt="GODMODƎ Workspace" width="88%">
+  <img src="docs/screenshots/godmode-dark.png" alt="GODMODƎ Blank Home Screen (v0.3.9)" width="88%">
 </p>
 
-Local-first AI workbench, **Conclave 2.0** multi-agent stage, **ACP v1** persistent multi-harness coordination, **HyperTuner** Empirical-Bayes hyperparameter layer, **◈ Visualize** live sidecar dashboards, **Live Browser 2.0** CDP mirror with Human Takeover, wire-level **System Lab**, and autonomous **Git worktree** coding studio — built on **Node.js 22.13+ SQLite** and a native **macOS AppKit/`WKWebView`** shell, with **zero npm dependencies** and **zero telemetry**. Download prebuilt installers at **[godcode.gg](https://godcode.gg)**.
+Local-first AI workbench, **Conclave 2.0** multi-agent stage, **ACP v1** persistent multi-harness coordination, **Loops Hub** (DreamLab, North Star, Autopilot & Crons), **8-Phase Overwatch** security sweeps, **HyperTuner** Empirical-Bayes hyperparameter layer, **Live Browser 2.0** CDP mirror with Human Takeover, wire-level **System Lab**, and autonomous **Git worktree** coding studio — built on **Node.js 22.13+ SQLite** and a native **macOS AppKit/`WKWebView`** shell, with **zero npm dependencies** and **zero telemetry**. Download prebuilt installers at **[godcode.gg](https://godcode.gg)**.
 
 ---
 
@@ -43,26 +43,26 @@ cd G0DC0D3
 npm start
 ```
 
-CLI: `node src/cli.mjs --help` · Tests: `npm test` · Eval: `npm run bench:self-opt`
+CLI: `node src/cli.mjs --help` · Tests: `npm test` · Deep Smoke: `npm run smoke:deep`
 
 ---
 
 ## What Makes It Different
 
-- **The Conclave 2.0 (Multi-Agent Council, Blackboard & Live Stage)**: Dispatch parallel specialist agents across *different* engines at once (Claude, Codex, OpenRouter, Venice, Grok, Gemini, Meta, or local models), run multi-round collaborative blackboards, watch live Constellation/Timeline/Card telemetry, steer workers mid-flight, and forge custom specialists with benchmark radar stats & 1-click formations.
-- **Conversation Autopilot & Overseer Twin**: Put any conversation on timed autonomous self-prompting right from the sidebar right-click menu (`Put on Autopilot…` or 1-click `1h / 2h / 6h / 12h` chips) or chat `···` toolbar, with live countdown badges, milestone & stop-command completion gates, automatic pause on human messages, and optional **Overseer Twin** voice/style synthesis (`Settings → Autonomy → Default Autopilot to Overseer Twin`).
-- **Loops, 9 Overnight Dream Presets & North Star AutoResearch**: Launch unattended overnight **Dreams** across 9 presets (`Free Roam`, `Improve App`, `Hunt Bugs & Security`, `Deep Research`, `Math / Theorem`, `Red Team & Stress`, `Refactor & Simplify`, `Creative Lab`, `Knowledge Synth`) with hardware-aware Local-Only (`$0`) model guidance, enforceable USD/hour/cycle caps, morning briefs, and **North Star** iterative hill-climbing loops.
-- **Unified Calm Spine, Voice Dictation 2.0, Instant Steer & Parallel Sidecars**: Watch active tool calls, thinking traces, and Overseer checks in a single collapsible Calm Spine rail, dictate hands-free via native macOS Speech/NaturalLanguage with wake-word & airgap on-device mode, **Instant Steer** to preempt an in-flight turn in milliseconds, or send a **Parallel (sidecar)** interjection concurrently without interrupting the main plan.
-- **◈ Visualize Live Sidecar Dashboards**: One click (or `/visualize`) spawns a zero-pollution sidecar that generates bespoke interactive HTML/SVG/JS dashboards tailored to what your agent is doing — rendered inside a strict CSP-sandboxed iframe (`sandbox="allow-scripts"`, `connect-src 'none'`) receiving live `postMessage` telemetry + optional `.g0dc0d3/viz-metrics.json` domain metrics + inline "Refine visual" prompts.
-- **HyperTuner Empirical-Bayes Hyperparameter Layer**: Toggleable (`Off / Passive / Active`) passive hyperparameter optimization layer in `Settings → Autonomy & Tuning` that learns optimal sampling archetypes (`Surgical`, `Focused`, `Balanced`, `Exploratory`, `High Entropy`) per `(model × task domain × reasoning effort)` via 3-level Empirical Bayes shrinkage & conservative Thompson Sampling — strictly clamped to each provider's live parameter limits and never overriding manual sliders.
+- **Unified Context & Per-Chat Clean Slate**: Every chat has a 1-click composer toggle between **Memory** (Unified Context across saved memories, active projects, and recent chats) and **Clean Slate** (zero memory, zero cross-chat history, zero auto-learning, and stripped `memory.*` tools — built for clean model evals and red-teaming).
+- **Overseer, AI-Screened Permissions & 8-Phase Overwatch**: Optional **AI Screened** permission gate where Overseer judges shell commands, deletes, and fetches in real time; plus **Overwatch** 8-phase read-only security sweeps (tasks, memories, workspace files, MCP/skills integrity, SSH/credential permissions & unignored `.env` files, shell profile & cron persistence) with expandable forensic history and 1-click **Ask model** triage.
+- **The Conclave 2.0 & Live Split View**: Dispatch parallel specialist agents across *different* engines at once (Claude, Codex, OpenRouter, Venice, Grok, Gemini, Meta, or local models), run multi-round collaborative blackboards with live Constellation/Timeline/Card telemetry, or run side-by-side multi-chat **Split View** with live token streaming.
+- **Loops Hub — DreamLab, North Star, Autopilot & Crons**: Unattended overnight **Dreams** across 9 presets with stack-agnostic local hardware discovery (prioritizing loaded models across Ollama, LM Studio, MLX, llama.cpp, vLLM & custom URLs), cloud Dreamer Model selection with stackable `GODMODƎ` + `Ultra-Plinian` toggles, **North Star** git-atomic hill-climbing, **Conversation Autopilot** with **Overseer Twin** synthesis, and zero-dep **Scheduled Jobs & Crons** (`launchd` plist export).
+- **Unified Calm Spine, Voice Dictation 2.0 + MLX-Whisper & Anytime Model Queuing**: Collapsible Calm Spine rail for tools, thinking traces, and Overseer checks; hands-free dictation via native macOS Speech or local **MLX-Whisper**; queue a new model mid-turn without waiting for active runs to finish; structured **Clickable Chat Choices** (`ui.ask`); **Instant Steer**; and **Parallel (sidecar)** interjections.
+- **◈ Visualize Live Sidecar Dashboards**: One click (or `/visualize`) spawns a zero-pollution sidecar generating bespoke interactive HTML/SVG/JS dashboards rendered inside a strict CSP-sandboxed iframe (`sandbox="allow-scripts"`, `connect-src 'none'`) with live `postMessage` telemetry and inline refinement.
+- **HyperTuner Empirical-Bayes Hyperparameter Layer**: Toggleable (`Off / Passive / Active`) optimization layer in `Settings → Autonomy & Tuning` that learns sampling archetypes (`Surgical`, `Focused`, `Balanced`, `Exploratory`, `High Entropy`) per `(model × task domain × reasoning effort)` via 3-level Empirical Bayes shrinkage & Thompson Sampling — strictly clamped to provider limits.
 - **Live Browser 2.0 & Human Takeover**: Watch agents browse and test apps live via CDP screencast + animated click reticles + numbered visual grounding overlays, pause for interactive **Human Takeover** (logins/2FA/manual clicks) with one click, or pop out an isolated non-headless Chromium window.
 - **Brain 2.0 Memory & Full Wire Transparency (`Settings → Developer`)**: Hybrid FTS5 + semantic vector memory with temporal decay, plus inspect/edit/reset every system prompt block, all **33 tool schemas**, **Prefills & Message Shaping** (off by default), and **Live Wire Preview** before a single byte leaves localhost.
 - **Persistent ACP v1 Multi-Harness + 5 CLI Subscriptions + 8 Cloud APIs + Local/HF Hub**:
-  - **ACP v1 & CLI subscriptions**: Persistent JSON-RPC 2.0 **Agent Client Protocol (ACP)** sessions with OS-sandboxed `terminal/*` & workspace-scoped `fs/*` across **Google Antigravity (`agy`)** (live `gemini-4-neon` / `carbon` / `argon` / `hydrogen` catalog sync), **Codex** (live `~/.codex/models_cache.json` + native effort/tier/verbosity), **Claude Code**, **Gemini CLI**, and **GitHub Copilot**.
-  - **Direct cloud APIs**: **OpenAI**, **Anthropic**, **xAI (Grok)**, **Google Gemini**, **Meta AI (Muse / Llama)**, **OpenRouter**, **Venice**, and **Nous** — with live account catalogs and **Ultra-Plinian** routing & 2–4 model blind-judged arenas.
-  - **Local & HuggingFace stacks**: Persistent across restarts with **1-click server auto-discovery** across **Ollama**, **LM Studio**, **llama.cpp**, **vLLM**, **MLX**, **HuggingFace TGI**, **SGLang**, and **Jan**, optional bearer tokens for LAN GPU servers, and **HuggingFace Hub / GGUF** quick-pull (`hf.co/<org>/<repo>`) & copyable serve recipes.
-- **Two Surfaces (`⌘⇧G`), Crons & Optional Alerts**: Clean symmetrical **`GODMODƎ`** (sovereign chat, live browser, offline HTML5/SVG/Mermaid canvas with click-to-inspect) and **`GODCODƎ`** (isolated Git worktrees, multi-model patch races, Plan/Build mode, `Safe` default permission gate, Git checkpoints/rewind, long-horizon effort scaling & adaptive recovery), **Scheduled Jobs & Crons** (zero-dep POSIX cron + one-shot timers, `launchd` plist export, CLI `cron`), and **Optional Sounds & Notifications** (5 sound packs, volume slider, opt-in native macOS Notification Center banners & Dock bounce, per-event triggers across background chats/crons/Conclave, `/alerts` & `/mute` Do Not Disturb).
-- **Zero-Dep Defense-in-Depth & Hardened/Lockdown Mode**: **0 npm dependencies**, **0 telemetry**, macOS Seatbelt / Linux `bwrap` sandboxing, device-bound AES-256-GCM local secret vault (macOS) / `secret-tool` (Linux), 1-click **Hardened (Red Team / Bounty)** & **Airgap Lockdown** presets (Strict ZDR, ephemeral burn-bag, mechanically enforced Rules-of-Engagement target allow/denylists, 1-click session wipe), outbound secret redaction, strict zero-inline-`style=` CSP, and pre-request CDP SSRF gating. See [SECURITY.md](SECURITY.md).
+  - **ACP v1 & CLI subscriptions**: Persistent JSON-RPC 2.0 **Agent Client Protocol (ACP)** sessions with OS-sandboxed `terminal/*` & workspace-scoped `fs/*` across **Google Antigravity (`agy`)**, **Codex**, **Claude Code**, **Gemini CLI**, and **GitHub Copilot**.
+  - **Direct cloud APIs**: **OpenAI**, **Anthropic**, **xAI (Grok)**, **Google Gemini**, **Meta AI**, **OpenRouter**, **Venice**, and **Nous** — with live catalogs and **Ultra-Plinian** routing & 2–4 model blind-judged arenas.
+  - **Local & HuggingFace stacks**: 1-click auto-discovery across **Ollama**, **LM Studio**, **llama.cpp**, **vLLM**, **MLX**, **TGI**, **SGLang**, and **Jan**, plus **HuggingFace Hub / GGUF** quick-pull and copyable serve recipes.
+- **Zero-Dep Defense-in-Depth, 11 Themes & Hardened Airgap**: **0 npm dependencies**, **0 telemetry** (optional GitHub Releases update checks can be toggled off in Settings and are disabled under Local-Only Airgap), macOS Seatbelt / Linux `bwrap` sandboxing, device-bound AES-256-GCM secret vault, 1-click **Hardened** & **Airgap Lockdown** presets, outbound secret redaction, strict zero-inline-`style=` CSP, **11 WCAG-verified themes**, and pre-request CDP SSRF gating. See [SECURITY.md](SECURITY.md).
 
 <details>
 <summary>More screenshots</summary>
