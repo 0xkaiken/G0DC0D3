@@ -13,10 +13,28 @@ export function catalogReasoningEffort(supported, effort, cap) {
   return effective === 'fast' ? 'low' : effective === 'medium' ? undefined : 'high';
 }
 
+const REASONING_FIELDS = ['reasoning', 'reasoning_effort', 'thinking', 'extra_body',
+  'chat_template_kwargs', 'enable_thinking', 'reasoning_budget', 'thinking_budget',
+  'reasoning_budget_tokens', 'thinking_token_budget'];
+
+export function hasReasoningPolicy(body) {
+  return REASONING_FIELDS.some(key => body[key] !== undefined) || body.output_config?.effort !== undefined;
+}
+
+export function stripReasoningPolicy(body) {
+  for (const key of REASONING_FIELDS) delete body[key];
+  if (body.output_config?.effort !== undefined) {
+    body.output_config = { ...body.output_config };
+    delete body.output_config.effort;
+    if (!Object.keys(body.output_config).length) delete body.output_config;
+  }
+  return body;
+}
+
 export function applyReasoningPolicy(provider, body, { effort, reasoningCap, allowThinking = true } = {}) {
   const model = String(provider.model || '');
   const supportsReasoning = Boolean(provider.modelMetadata?.supportsReasoning)
-    || /(?:o1|o3|o4|gpt-[56]|claude[-_.]?(?:(?:opus|sonnet|haiku)[-_.]?)?(?:3[.-]7|[45])|gemini[-_.]?(?:2\.5|3|4)|glm[-_.]?5|qwen[-_.]?[34]|kimi[-_.]?k2|deepseek-r1|qwq|thinking|reasoning)/i.test(model);
+    || /(?:o1|o3|o4|gpt-[56]|gpt-oss|claude[-_.]?(?:(?:opus|sonnet|haiku|fable|mythos)[-_.]?)?(?:3[.-]7|[45]|preview)|gemini[-_.]?(?:2\.5|3|4)|glm[-_.]?5|qwen[-_.]?[34]|gemma[-_.]?4|kimi[-_.]?k2|deepseek[-_.]?(?:r1|v4)|qwq|thinking|reasoning)/i.test(model);
   if (!supportsReasoning) return;
   const effective = cappedEffort(effort, reasoningCap);
   const xhigh = /(?:gpt-5\.[234]|gpt-6)/i.test(model);
@@ -26,6 +44,15 @@ export function applyReasoningPolicy(provider, body, { effort, reasoningCap, all
     return;
   }
   if (provider.protocol === 'anthropic') {
+    const adaptive = /claude[-_.](?:(?:opus|sonnet)[-_.]4[-_.][6-9]|(?:opus|sonnet|haiku|fable|mythos)[-_.](?:[5-9](?:[-_.]|$)|preview))/i.test(model);
+    if (adaptive && allowThinking) {
+      body.thinking = { type: 'adaptive', display: 'summarized' };
+      body.output_config = { ...(body.output_config || {}), effort: effective === 'fast' ? 'low' : effective };
+      delete body.temperature;
+      delete body.top_p;
+      delete body.top_k;
+      return;
+    }
     // Calculate after the final owner override and context clamp. Manual thinking
     // requires >=1024 tokens and strictly less than max_tokens.
     if (!allowThinking || !['high', 'max'].includes(effective)) return;
@@ -45,6 +72,33 @@ export function applyReasoningPolicy(provider, body, { effort, reasoningCap, all
     body.extra_body = { ...(body.extra_body || {}), google: { ...(body.extra_body?.google || {}), thinking_config: { include_thoughts: true, thinking_level: level } } };
   } else if (provider.tier === 'local') {
     const remaining = Math.max(0, Math.floor(Number(body.max_tokens) || 0) - 256);
+    const budget = Math.min(effective === 'fast' ? 128 : effective === 'max' ? 24576 : effective === 'high' ? 8192 : 2048, remaining);
+    const stack = provider.inferenceStack;
+    // Use the selected server's actual wire dialect. MLX-LM and Ollama have
+    // no per-request numeric thinking cap; effort/template hints are not one.
+    if (stack === 'ollama') {
+      body.reasoning_effort = effective === 'fast' ? (/gpt-oss/i.test(model) ? 'low' : 'none') : effective === 'max' ? 'high' : effective;
+      return;
+    }
+    if (stack === 'mlx') {
+      body.chat_template_kwargs = { ...(body.chat_template_kwargs || {}), enable_thinking: effective !== 'fast', reasoning_effort: effective === 'fast' ? 'low' : effective === 'max' ? 'high' : effective };
+      return;
+    }
+    if (stack === 'mlx-vlm') {
+      // Keep its counter enabled even for Fast: some templates pre-open the
+      // thinking block and cannot disable it. Fast gets a small positive cap.
+      body.enable_thinking = true;
+      body.thinking_budget = budget;
+      body.reasoning_effort = effective === 'fast' ? 'low' : effective === 'max' ? 'high' : effective;
+      return;
+    }
+    if (stack === 'llamacpp' || stack === 'vllm') {
+      body.chat_template_kwargs = { ...(body.chat_template_kwargs || {}), enable_thinking: effective !== 'fast' };
+      body[stack === 'vllm' ? 'thinking_token_budget' : 'reasoning_budget_tokens'] = effective === 'fast' ? 0 : budget;
+      body.reasoning_effort = effective === 'fast' ? 'none' : effective === 'max' ? 'high' : effective;
+      return;
+    }
+    // Preserve the existing compatibility dialect for unidentified servers.
     if (effective === 'fast') {
       body.chat_template_kwargs = { ...(body.chat_template_kwargs || {}), enable_thinking: false };
       body.reasoning_budget = 0;
@@ -52,7 +106,6 @@ export function applyReasoningPolicy(provider, body, { effort, reasoningCap, all
       // rather than disabling its counter with top-level enable_thinking=false.
       body.thinking_budget = Math.min(128, remaining);
     } else {
-      const budget = Math.min(effective === 'max' ? 24576 : effective === 'high' ? 8192 : 2048, remaining);
       body.reasoning_budget = budget;
       body.thinking_budget = budget;
       if (effective !== 'medium') body.reasoning_effort = 'high';

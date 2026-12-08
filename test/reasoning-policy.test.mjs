@@ -9,6 +9,11 @@ async function fixture(t, config = {}) {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     bodies.push(JSON.parse(Buffer.concat(chunks)));
+    if (config.reject?.(bodies.at(-1), bodies.length)) {
+      res.writeHead(config.rejectStatus || 400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Synthetic incompatible parameter.' } }));
+      return;
+    }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify(config.protocol === 'anthropic'
       ? { content: [{ type: 'text', text: 'Synthetic answer.' }], stop_reason: 'end_turn' }
@@ -112,4 +117,70 @@ test('direct Gemini uses its native thinking config on turns and continuations',
     assert.ok(bodies.slice(-2).every(body => body.extra_body?.google?.thinking_config?.thinking_level === level));
     assert.ok(bodies.slice(-2).every(body => body.extra_body.google.thinking_config.include_thoughts === true));
   }
+});
+
+for (const stack of ['ollama', 'mlx', 'mlx-vlm', 'llamacpp', 'vllm']) test(`${stack} uses its own reasoning dialect on every effort and continuation`, async t => {
+  const { provider, bodies } = await fixture(t, { model: 'Qwen4-8B', tier: 'local', inferenceStack: stack });
+  for (const effort of ['fast', 'medium', 'high', 'max']) {
+    await provider.turn(context(effort));
+    await provider.continueTurn(context(effort), 'Partial.');
+    for (const body of bodies.slice(-2)) {
+      const budget = { fast: 128, medium: 2048, high: 8192, max: 24576 }[effort];
+      assert.equal(body.reasoning_budget, undefined, 'do not send an unsupported legacy field');
+      if (stack === 'ollama') {
+        assert.equal(body.reasoning_effort, { fast: 'none', medium: 'medium', high: 'high', max: 'high' }[effort]);
+        assert.equal(body.chat_template_kwargs, undefined);
+      } else if (stack === 'mlx') {
+        assert.equal(body.chat_template_kwargs.enable_thinking, effort !== 'fast');
+        assert.equal(body.chat_template_kwargs.reasoning_effort, effort === 'fast' ? 'low' : effort === 'max' ? 'high' : effort);
+        assert.equal(body.reasoning_effort, undefined);
+      } else if (stack === 'mlx-vlm') {
+        assert.equal(body.enable_thinking, true, 'keep the budget counter active for pre-opened reasoning');
+        assert.equal(body.thinking_budget, budget);
+      } else {
+        assert.equal(body[stack === 'vllm' ? 'thinking_token_budget' : 'reasoning_budget_tokens'], effort === 'fast' ? 0 : budget);
+        assert.equal(body.chat_template_kwargs.enable_thinking, effort !== 'fast');
+      }
+      if (stack !== 'mlx-vlm') assert.equal(body.thinking_budget, undefined);
+    }
+  }
+});
+
+for (const model of ['claude-sonnet-4-6', 'claude-opus-4-7', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-2', 'claude-mythos-preview']) test(`${model} uses adaptive thinking with bounded effort`, async t => {
+  const { provider, bodies } = await fixture(t, { protocol: 'anthropic', model });
+  for (const effort of ['fast', 'medium', 'high', 'max']) {
+    await provider.turn(context(effort, { temperature: 0.7, top_p: 0.9 }));
+    await provider.continueTurn(context(effort), 'Partial.');
+    for (const body of bodies.slice(-2)) {
+      assert.equal(body.thinking.type, 'adaptive');
+      assert.equal(body.thinking.budget_tokens, undefined);
+      assert.equal(body.output_config.effort, effort === 'fast' ? 'low' : effort);
+      assert.equal(body.temperature, undefined);
+      assert.equal(body.top_p, undefined);
+    }
+  }
+  await provider.turn(context('max'), { requestProfile: { reasoningCap: 'low' } });
+  assert.equal(bodies.at(-1).output_config.effort, 'low');
+});
+
+for (const continued of [false, true]) test(`compatibility retry is bounded and audited (${continued ? 'continuation' : 'initial'})`, async t => {
+  const { provider, bodies } = await fixture(t, { model: 'Qwen4-8B', tier: 'local', inferenceStack: 'vllm', reject: body => body.thinking_token_budget !== undefined });
+  const outbound = [];
+  const opts = { onOutbound: event => outbound.push(event), extraSecrets: ['synthetic-private-canary'] };
+  const ctx = context('high');
+  ctx.task.objective += ' synthetic-private-canary';
+  const result = continued ? await provider.continueTurn(ctx, 'Partial.', undefined, opts) : await provider.turn(ctx, opts);
+  assert.equal(result.type, 'message');
+  assert.equal(bodies.length, 2);
+  assert.equal(outbound.length, bodies.length, 'every attempt has an audit event');
+  assert.match(outbound.at(-1).reason, /Compatibility retry/);
+  assert.equal(outbound.at(-1).requestSnapshot.body.thinking_token_budget, undefined);
+  assert.ok(!JSON.stringify(outbound).includes('synthetic-private-canary'));
+});
+
+for (const status of [401, 429]) test(`reasoning compatibility does not retry HTTP ${status}`, async t => {
+  const { provider, bodies } = await fixture(t, { model: 'Qwen4-8B', tier: 'local', inferenceStack: 'vllm', reject: () => true, rejectStatus: status });
+  await provider.turn(context('high'));
+  await provider.continueTurn(context('high'), 'Partial.');
+  assert.equal(bodies.length, 2);
 });

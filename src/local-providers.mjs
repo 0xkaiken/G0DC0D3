@@ -56,13 +56,23 @@ export const LOCAL_STACK_PRESETS = Object.freeze([
   },
   {
     id: 'mlx',
-    name: 'MLX (Apple Silicon)',
+    name: 'MLX-LM (Apple Silicon)',
     baseUrl: 'http://127.0.0.1:8081/v1',
     probeUrl: 'http://127.0.0.1:8081/v1/models',
     probeKind: 'openai',
     placeholder: 'mlx-community/Qwen3-Coder-30B-A3B-4bit',
     supportsHfPull: false,
     launchHint: 'mlx_lm.server --model <org>/<repo> --port 8081'
+  },
+  {
+    id: 'mlx-vlm',
+    name: 'MLX-VLM (Apple Silicon)',
+    baseUrl: 'http://127.0.0.1:8083/v1',
+    probeUrl: 'http://127.0.0.1:8083/v1/models',
+    probeKind: 'openai',
+    placeholder: 'mlx-community/Qwen3.5-4B-4bit',
+    supportsHfPull: false,
+    launchHint: 'mlx_vlm.server --model <org>/<repo> --port 8083'
   },
   {
     id: 'tgi',
@@ -164,6 +174,7 @@ export function inferStackFromUrl(baseUrl) {
     if (port === '8000') return 'vllm';
     if (port === '8081') return 'mlx';
     if (port === '8082') return 'tgi';
+    if (port === '8083') return 'mlx-vlm';
     if (port === '30000') return 'sglang';
     if (port === '1337') return 'jan';
     if (port === '8080') return 'llamacpp';
@@ -287,6 +298,7 @@ export function normalizeHuggingFaceRef(raw, opts = {}) {
       llamacpp: llamaCmd,
       vllm: `vllm serve ${repoPart}${revision ? ` --revision ${revision}` : ''} --port 8000 --enable-auto-tool-choice`,
       mlx: `mlx_lm.server --model ${repoPart} --port 8081`,
+      'mlx-vlm': `mlx_vlm.server --model ${repoPart} --port 8083`,
       tgi: `text-generation-launcher --model-id ${repoPart}${revision ? ` --revision ${revision}` : ''} --port 8082`
     }
   };

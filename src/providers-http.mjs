@@ -35,7 +35,7 @@ import {
   createAcpSandboxHandlers
 } from './acp-client.mjs';
 import { parametersFor, parameterLimits } from './conversation-controls.mjs';
-import { applyReasoningPolicy, catalogReasoningEffort } from './provider-reasoning.mjs';
+import { applyReasoningPolicy, catalogReasoningEffort, hasReasoningPolicy, stripReasoningPolicy } from './provider-reasoning.mjs';
 import { assertToolCallBatch, MAX_TOOL_CALLS_PER_RESPONSE } from './tool-batch.mjs';
 
 export { compilePrompt, compileInstructions, compileTaskContext, inspectPrompt, PROMPT_VERSION, PERSONAS } from './prompts.mjs';
@@ -956,7 +956,7 @@ export class HttpProvider {
     Object.defineProperty(this, 'baseUrl', { value: endpoint.href.replace(/\/$/, ''), enumerable: true });
     Object.defineProperties(this,{maxOutputTokens:{value:maxOutputTokens,enumerable:true},maxOutputTokensCeiling:{value:effectiveCeiling,enumerable:true}});
     this.kind='http'; this.available=credential!==undefined||!apiKeyEnv||Boolean(process.env[apiKeyEnv]);
-    this.accounting='one recorded HTTP request per turn; no client retries';
+    this.accounting='each HTTP attempt recorded; bounded compatibility retries on HTTP 400';
     this.capabilities=providerCapabilities(true, protocol==='openai-responses'?'instructions':'system', { nativeToolReplay: true });
     Object.defineProperty(this.capabilities,'outputTokens',{value:Object.freeze({initial:maxOutputTokens,max:effectiveCeiling}),enumerable:true});
   }
@@ -1781,25 +1781,30 @@ export class HttpProvider {
       body.stream=true;
       if(this.protocol==='openai-chat') body.stream_options={include_usage:true};
     }
-    const requestSnapshot = buildRedactedOutboundSnapshot({
-      endpoint,
-      headers,
-      body,
-      providerId: this.id,
-      protocol: this.protocol,
-      taskId: context?.task?.id || null,
-      extraSecrets: turnSecrets,
-    });
-    onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false, taskId: context?.task?.id || null, requestSnapshot });
+    const recordRequest = (requestBody, reason) => {
+      const requestSnapshot = buildRedactedOutboundSnapshot({ endpoint, headers, body: requestBody,
+        providerId: this.id, protocol: this.protocol, taskId: context?.task?.id || null, extraSecrets: turnSecrets });
+      onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol,
+        zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false,
+        taskId: context?.task?.id || null, ...(reason ? { reason } : {}), requestSnapshot });
+    };
+    recordRequest(body);
     const baseTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const effectiveTimeoutMs = (this.tier === 'local' && taskEffort === 'fast') ? Math.min(baseTimeoutMs, 300_000) : baseTimeoutMs;
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
     // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body/chat_template_kwargs/enable_thinking/reasoning_budget was rejected.
-    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.thinking || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_effort === 'none')) {
+    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.thinking || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_effort === 'none' || body.reasoning_budget_tokens !== undefined || body.thinking_token_budget !== undefined || body.output_config?.effort !== undefined)) {
       await response.body?.cancel?.().catch(() => {});
       const softBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete softBody.thinking;
+      if (softBody.output_config?.effort !== undefined) {
+        softBody.output_config = { ...softBody.output_config };
+        delete softBody.output_config.effort;
+        if (!Object.keys(softBody.output_config).length) delete softBody.output_config;
+      }
+      delete softBody.reasoning_budget_tokens;
+      delete softBody.thinking_token_budget;
       delete softBody.chat_template_kwargs;
       delete softBody.enable_thinking;
       delete softBody.reasoning_budget;
@@ -1814,21 +1819,15 @@ export class HttpProvider {
         delete softBody.extra_body;
         if (gLevel && !softBody.reasoning_effort) softBody.reasoning_effort = gLevel;
       }
+      recordRequest(softBody, 'Compatibility retry: reduced reasoning controls after HTTP 400.');
       response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(softBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect:'error' });
     }
     // Stage-2 defensive HTTP 400 fallback: strip all injected reasoning/cache/stream/prefill/sampling params
     // and fall back from native multi-turn replay to portable JSON handoff if an upstream proxy rejected it.
-    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.thinking || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.thinking_budget !== undefined || body.cache_prompt !== undefined || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
+    if (response.status === 400 && (hasReasoningPolicy(body) || body.cache_prompt !== undefined || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
       let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
-      delete retryBody.reasoning_effort;
-      delete retryBody.reasoning;
-      delete retryBody.thinking;
-      delete retryBody.extra_body;
-      delete retryBody.chat_template_kwargs;
-      delete retryBody.enable_thinking;
-      delete retryBody.reasoning_budget;
-      delete retryBody.thinking_budget;
+      stripReasoningPolicy(retryBody);
       delete retryBody.cache_prompt;
       delete retryBody.prompt_cache_key;
       delete retryBody.stream_options;
@@ -1841,10 +1840,12 @@ export class HttpProvider {
         if (Array.isArray(retryBody.input) && retryBody.input.at(-1)?.role === 'assistant') retryBody.input = retryBody.input.slice(0, -1);
         prefillMeta = null;
       }
+      recordRequest(retryBody, 'Compatibility retry: optional request controls removed after HTTP 400.');
       response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
       if (response.status === 400 && hasOptionalSamplingParams(retryBody)) {
         await response.body?.cancel?.().catch(() => {});
         retryBody = stripOptionalSamplingParams(retryBody);
+        recordRequest(retryBody, 'Compatibility retry: optional sampling removed after HTTP 400.');
         response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
       }
     }
@@ -2390,27 +2391,28 @@ export class HttpProvider {
       body.stream = true;
       if (this.protocol === 'openai-chat') body.stream_options = { include_usage: true };
     }
-    const requestSnapshot = buildRedactedOutboundSnapshot({
-      endpoint,
-      headers,
-      body,
-      providerId: this.id,
-      protocol: this.protocol,
-      taskId: context?.task?.id || null,
-      extraSecrets,
-    });
-    onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false, taskId: context?.task?.id || null, requestSnapshot });
+    const recordRequest = (requestBody, reason) => {
+      const requestSnapshot = buildRedactedOutboundSnapshot({ endpoint, headers, body: requestBody,
+        providerId: this.id, protocol: this.protocol, taskId: context?.task?.id || null, extraSecrets });
+      onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol,
+        zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false,
+        taskId: context?.task?.id || null, ...(reason ? { reason } : {}), requestSnapshot });
+    };
+    recordRequest(body);
     const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const timeout = AbortSignal.timeout(effectiveTimeoutMs);
     let response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
-    if (response.status === 400 && (body.stream_options || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
+    if (response.status === 400 && (hasReasoningPolicy(body) || body.stream_options || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
       let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
+      stripReasoningPolicy(retryBody);
       delete retryBody.stream_options;
+      recordRequest(retryBody, 'Compatibility retry: optional request controls removed after HTTP 400.');
       response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
       if (response.status === 400 && hasOptionalSamplingParams(retryBody)) {
         await response.body?.cancel?.().catch(() => {});
         retryBody = stripOptionalSamplingParams(retryBody);
+        recordRequest(retryBody, 'Compatibility retry: optional sampling removed after HTTP 400.');
         response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
       }
     }

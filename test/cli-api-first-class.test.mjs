@@ -345,8 +345,14 @@ test('HttpProvider forwards generation parameters properly to openai-responses (
     tools: [],
   });
   assert.equal(sent[1].body.max_tokens, 1024);
-  assert.equal(sent[1].body.temperature, 0.4);
-  assert.equal(sent[1].body.top_p, 0.85);
+  assert.equal(sent[1].body.temperature, undefined, 'adaptive thinking does not accept custom sampling');
+  assert.equal(sent[1].body.top_p, undefined);
+  assert.equal(sent[1].body.thinking.type, 'adaptive');
+  assert.equal(sent[1].body.output_config.effort, 'medium');
+  const legacy = new HttpProvider({ id: 'legacy-claude', protocol: 'anthropic', model: 'claude-sonnet-4-5', baseUrl: 'https://api.anthropic.com/v1' });
+  await legacy.turn({ task: { objective: 'hi', effort: 'medium', generation: { temperature: 0.4, top_p: 0.85, max_tokens: 1024 } }, history: [], tools: [] });
+  assert.equal(sent[2].body.temperature, 0.4);
+  assert.equal(sent[2].body.top_p, 0.85);
 });
 
 test('readLocalCodexModelsCache syncs live Codex models (gpt-6.2-astra, gpt-5.6-sol, etc.), skips hidden models, and parses large config.toml with priority tier', async t => {

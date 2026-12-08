@@ -87,3 +87,31 @@ CLI: `node src/cli.mjs --help` · Tests: `npm test` · Deep Smoke: `npm run smok
 Dual-licensed under **[AGPL-3.0](LICENSE)** (open source) and commercial licensing via [GitHub Issues](https://github.com/elder-plinius/G0DC0D3/issues). Third-party asset notices in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 **Experimental research demo — provided "AS IS" without warranty of any kind.** You are solely responsible for your prompts, tool grants, commands, and compliance with applicable laws and third-party provider Terms of Service.
+
+### Reasoning controls on local servers
+
+Choose the actual server stack when adding a model; port-based discovery is only a hint.
+MLX-LM and MLX-VLM are separate choices because their request controls differ.
+
+| Server | Effort controls sent by Godmode | Numeric reasoning limit |
+| --- | --- | --- |
+| Ollama | OpenAI-compatible `reasoning_effort` | None; `max_tokens` bounds total output |
+| MLX-LM | `chat_template_kwargs` for thinking and effort | None; depends on the model template |
+| MLX-VLM | Thinking enabled with `thinking_budget`; Fast requests a small 128-token budget | Requires compatible thinking delimiters |
+| llama.cpp | Template toggle, effort, `reasoning_budget_tokens` | Requires the server's reasoning sampler/template |
+| vLLM | Template toggle, effort, `thinking_token_budget` | Requires a configured reasoning parser/boundaries |
+
+Medium/High/Max request 2,048/8,192/24,576 thinking tokens on servers that support
+numeric budgets, clamped below the total output limit to leave answer space. These
+are server-side controls, not a client-enforced guarantee. Always-reasoning models
+may ignore a disable hint. Unknown servers retain the legacy compatibility dialect.
+New Claude models use adaptive thinking and effort; older supported models retain
+manual budgets. HTTP 400 compatibility retries can remove unsupported controls;
+the outbound inspector records each attempt and its actual redacted request.
+
+Protocol references: [Ollama](https://github.com/ollama/ollama/blob/main/docs/api/openai-compatibility.mdx),
+[MLX-LM](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/server.py),
+[MLX-VLM](https://github.com/Neywa-Labs/mlx-vlm),
+[llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server-schema.cpp),
+[vLLM](https://docs.vllm.ai/en/stable/features/reasoning_outputs/),
+[Claude](https://platform.claude.com/docs/en/build-with-claude/thinking).
