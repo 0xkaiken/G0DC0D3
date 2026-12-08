@@ -1394,7 +1394,7 @@ function positionUltraPopover() {
   const rect = resolveAnchorRect(btn);
   const popW = Math.min(368, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
-  const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
+  const bottom = Math.max(12, Math.min(window.innerHeight - pop.offsetHeight - 12, window.innerHeight - rect.top + 8));
   pop.style.left = `${Math.round(left)}px`;
   pop.style.bottom = `${Math.round(bottom)}px`;
 }
@@ -1593,7 +1593,7 @@ function positionEffortPopover() {
   const rect = resolveAnchorRect(btn);
   const popW = pop.offsetWidth || Math.min(356, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
-  const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
+  const bottom = Math.max(12, Math.min(window.innerHeight - pop.offsetHeight - 12, window.innerHeight - rect.top + 8));
   pop.style.left = `${Math.round(left)}px`;
   pop.style.bottom = `${Math.round(bottom)}px`;
 }
@@ -1669,7 +1669,7 @@ function positionContextPopover() {
   const rect = resolveAnchorRect(btn);
   const popW = pop.offsetWidth || Math.min(356, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
-  const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
+  const bottom = Math.max(12, Math.min(window.innerHeight - pop.offsetHeight - 12, window.innerHeight - rect.top + 8));
   pop.style.left = `${Math.round(left)}px`;
   pop.style.bottom = `${Math.round(bottom)}px`;
 }

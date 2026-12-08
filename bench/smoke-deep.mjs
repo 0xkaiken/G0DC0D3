@@ -1302,6 +1302,20 @@ try {
         assert.ok(layout.overflow <= 2, `${pane}: content overflow at 200% equivalent zoom`);
         assert.equal(layout.selectedVisible, true, `${pane}: selected category must scroll into view`);
       }
+      // Menus must fit by their actual rendered height, not an assumed 180px.
+      for (const [button, menu] of [['composer-effort', 'effort-popover'], ['composer-context-mode', 'context-popover'], ['composer-race', 'ultra-popover']]) {
+        const layout = JSON.parse((await pool.evaluate(zoomSid, { expression: `JSON.stringify((() => {
+          document.querySelectorAll('dialog[open]').forEach(d => d.close());
+          window.closeAllPopovers?.();
+          document.getElementById(${JSON.stringify(button)}).click();
+          document.getAnimations().forEach(a => { try { a.finish(); } catch {} });
+          const menu = document.getElementById(${JSON.stringify(menu)}), r = menu.getBoundingClientRect();
+          return { open: !menu.classList.contains('hidden'), fits: r.left >= -2 && r.top >= -2 && r.right <= innerWidth + 2 && r.bottom <= innerHeight + 2,
+            overflow: menu.scrollWidth - menu.clientWidth };
+        })())` })).result);
+        assert.equal(layout.open && layout.fits, true, `${menu} must remain inside the 200% equivalent viewport`);
+        assert.ok(layout.overflow <= 2, `${menu} must not overflow horizontally`);
+      }
       await pool.closeSession(zoomSid).catch(() => {});
       return `Theme(${themePop.cardCount} cards) · ModelPicker(${modelPop.count}) · Project · GODMODƎ · 860×680 Settings(${dlg860.w}×${dlg860.h}, 0 overflow)`;
     });
