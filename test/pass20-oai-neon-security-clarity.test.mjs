@@ -61,7 +61,7 @@ test('pass20 (OAI & Neon Protocol): wire-protocol guards for Responses reasoning
   assert.ok(runnerMjs.includes("path.join(USER_HOME, '.cargo', 'bin')"), 'runner.mjs must mount ~/.cargo/bin safely');
 
   // UI & Clarity checks
-  assert.ok(appJs.includes("OAI reasoning low · Gemini thinking low"), 'Effort popover must document OAI & Gemini mapping');
+  assert.ok(appJs.includes('strongest supported reasoning'), 'Effort labels describe requests without promising a universal provider dialect');
   assert.ok(appJs.includes("airgapBlocked ? 'Airgap blocked' : ''"), 'Model picker must badge cloud models when Airgap is active');
   assert.ok(appJs.includes('lastReq?.data?.contextByteLimit'), 'Context meter must use real contextByteLimit, not hardcoded 128 KiB');
   assert.ok(wsCss.includes('.diff-split-cell { display: flex; align-items: baseline; min-width: 0; padding: 1px 6px; white-space: pre-wrap;'), 'Split diff must not put horizontal scrollbars on every line');

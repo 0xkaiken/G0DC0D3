@@ -104,10 +104,10 @@ let planModeBusy = false;
 let draftContextMode = 'unified';
 let contextModeBusy = false;
 const EFFORT_META = Object.freeze({
-  fast: { label: 'Fast', icon: '○', desc: 'Instant replies · OAI reasoning low · Gemini thinking low' },
-  medium: { label: 'Medium', icon: '◔', desc: 'Balanced speed & planning · OAI medium · Gemini medium (default)' },
-  high: { label: 'High', icon: '◕', desc: 'Deep reasoning & checklists · OAI high · Gemini high' },
-  max: { label: 'Max', icon: '●', desc: 'Exhaustive reasoning · OAI xhigh · Gemini high + full verification' },
+  fast: { label: 'Fast', icon: '○', desc: 'Prioritize speed and shorter planning' },
+  medium: { label: 'Medium', icon: '◔', desc: 'Balance response speed, reasoning, and planning' },
+  high: { label: 'High', icon: '◕', desc: 'Request deeper reasoning and more verification' },
+  max: { label: 'Max', icon: '●', desc: 'Request the strongest supported reasoning and thorough verification' },
 });
 let draftEffort = (() => {
   try {
