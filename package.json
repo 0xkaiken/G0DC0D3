@@ -22,7 +22,7 @@
     "package:macos": "sh scripts/package-macos.sh",
     "package:linux": "sh scripts/package-linux.sh",
     "package:windows": "pwsh -File scripts/package-windows.ps1",
-    "typecheck": "npx --yes -p typescript tsc --noEmit -p tsconfig.json",
+    "typecheck": "npx --yes -p typescript@7.0.2 tsc --noEmit -p tsconfig.json",
     "start": "node src/server.mjs",
     "pretest": "node --check test/smoke.test.mjs",
     "test": "node --test test/*.test.mjs",
