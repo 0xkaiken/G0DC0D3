@@ -221,6 +221,34 @@ export function extractTextToolCalls(text, aliases, tools = canonicalTools) {
   }
 }
 
+// Some local servers expose Harmony's raw channels as content instead of
+// translating them into reasoning/content/tool_calls. Never treat that envelope
+// as a completed agent action or guess executable calls out of its text.
+function localProtocolError(text, provider, tools) {
+  if (provider.tier !== 'local' || !tools?.length || typeof text !== 'string') return null;
+  const rawHarmony = /^\s*(?:<\|start\|>assistant(?:\s+to=[^<\s]+)?\s*)?<\|channel\|>(?:analysis|commentary|final)\b[^<]{0,160}(?:<\|constrain\|>[^<]{0,80})?<\|message\|>/;
+  if (!rawHarmony.test(text)) return null;
+  return { type: 'error', code: 'LOCAL_PROTOCOL_UNSUPPORTED', retryable: false,
+    message: 'The local server returned raw Harmony channels instead of parsed tool calls. Enable a compatible Harmony reasoning/tool parser or use a server that supports this model. No actions from this response were executed.' };
+}
+
+function localTextEmitter(provider, tools, emit) {
+  let pending = '', decided = provider.tier !== 'local' || !tools?.length, blocked = false;
+  const prefixes = ['<|channel|>', '<|start|>assistant'];
+  return {
+    push(chunk) {
+      if (blocked) return;
+      if (decided) { emit(chunk); return; }
+      pending += chunk;
+      if (localProtocolError(pending, provider, tools)) { blocked = true; pending = ''; return; }
+      const start = pending.trimStart();
+      if (pending.length < 512 && (!start || prefixes.some(p => p.startsWith(start) || start.startsWith(p)))) return;
+      decided = true; emit(pending); pending = '';
+    },
+    flush() { if (!blocked && pending) emit(pending); pending = ''; },
+  };
+}
+
 function providerCapabilities(nativeTools, instructionRole, { nativeToolReplay = false } = {}) {
   return { tools: true, nativeTools, portableContext: true, nativeToolReplay,
     toolNames: canonicalTools.map(tool => tool.name), instructionRole, promptVersion: PROMPT_VERSION };
@@ -1427,11 +1455,12 @@ export class HttpProvider {
         if (sThinking.length < MAX_STREAM_THINKING) sThinking = (sThinking + cleanR).slice(0, MAX_STREAM_THINKING);
         try { opts.onDelta?.({ type: 'thinking', text: cleanR }); } catch {}
       };
+      const visibleEmitter = localTextEmitter(choice, toolsActiveForParse, chunk => { try { opts.onDelta?.({ type: 'text', text: chunk }); } catch {} });
       const emitVisible = (chunk) => {
         const cleanC = scrubKey(chunk);
         if (!cleanC) return;
         sText += cleanC;
-        try { opts.onDelta?.({ type: 'text', text: cleanC }); } catch {}
+        visibleEmitter.push(cleanC);
       };
       const thinkSplitter = createThinkTagSplitter({ onThinking: emitThink, onText: emitVisible });
       const processLine = rawLine => {
@@ -1503,6 +1532,7 @@ export class HttpProvider {
       lineBuf += decoder.decode();
       if (lineBuf.trim()) for (const line of lineBuf.split('\n')) processLine(line);
       thinkSplitter.flush();
+      visibleEmitter.flush();
       if (!sThinking && sText) {
         const splitPost = splitInlineThinkTags(sText);
         if (splitPost.thinking) { sThinking = splitPost.thinking.slice(0, MAX_STREAM_THINKING); sText = splitPost.text; }
@@ -1555,6 +1585,8 @@ export class HttpProvider {
         return { type: 'error', code: 'PROVIDER_FAILURE', httpStatus: res.status, message: 'Venice returned an unreadable response.' };
       }
     }
+    const protocolError = localProtocolError(answer?.message?.content, choice, toolsActiveForParse);
+    if (protocolError) return protocolError;
     const declined = Boolean(answer?.message?.refusal) || isRefusalFinishReason(answer?.finish_reason);
     const rawThinking = typeof answer?.message?.reasoning_content === 'string'
       ? answer.message.reasoning_content.trim()
@@ -2120,10 +2152,11 @@ export class HttpProvider {
           thinking = appendThinking(thinking, chunk);
           try { onDelta({ type: 'thinking', text: chunk }); } catch {}
         };
+        const visibleEmitter = localTextEmitter(this, tools, chunk => { try { onDelta({ type: 'text', text: chunk }); } catch {} });
         const emitTextDelta = (chunk) => {
           if (!chunk) return;
           text += chunk;
-          try { onDelta({ type: 'text', text: chunk }); } catch {}
+          visibleEmitter.push(chunk);
         };
         const thinkSplitter = createThinkTagSplitter({ onThinking: emitThinkDelta, onText: emitTextDelta });
         const processLine=(rawLine)=>{
@@ -2188,6 +2221,7 @@ export class HttpProvider {
         lineBuf+=decoder.decode();
         if(lineBuf.trim())for(const line of lineBuf.split('\n'))processLine(line);
         thinkSplitter.flush();
+        visibleEmitter.flush();
         if(!thinking && text) {
           const splitPost = splitInlineThinkTags(text);
           if (splitPost.thinking) { thinking = appendThinking(thinking, splitPost.thinking); text = splitPost.text; }
@@ -2211,6 +2245,8 @@ export class HttpProvider {
         refusal||=isRefusalFinishReason(finishReason);
         incomplete=outputLimited=finishReason==='length';
       }
+      const protocolError = localProtocolError(text, this, tools);
+      if (protocolError) return { ...protocolError, usage: usage || null, model: modelId };
       const meta={usage:usage||null,model:modelId,...formatThinking(thinking),...(thinkingBlocks.length?{thinkingBlocks}:{})};
       if(refusal)return {type:'message',text:text||'The provider declined to continue.',finish:'refusal',...meta};
       // Preserve long-form visible text on output truncation so Runtime can seamlessly auto-continue instead of discarding work.
@@ -2299,6 +2335,8 @@ export class HttpProvider {
         ...(c.thought_signature?{thought_signature:c.thought_signature}:{}),
       }));
     }
+    const protocolError = localProtocolError(text, this, tools);
+    if (protocolError) return { ...protocolError, usage: data.usage || null, model: data.model || this.model };
     const meta={usage:data.usage||null,model:data.model||this.model,...formatThinking(thinking),...(thinkingBlocks.length?{thinkingBlocks}:{})};
     // A refusal or truncated tool batch must never accidentally execute partial tool calls.
     if(refusal)return {type:'message',text:text||'The provider declined to continue.',finish:'refusal',...meta};
