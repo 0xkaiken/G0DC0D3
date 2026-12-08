@@ -427,7 +427,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
           <div class="permission-gate-header">
             <div>
               <h4>Security Posture &amp; Lockdown Mode</h4>
-              <p class="field-help">1-click OPSEC presets bundling ZDR enforcement, secret scrubbing, permission gates, Rules-of-Engagement scope, and ephemeral burn-bag controls for red teams, bug bounty &amp; IR.</p>
+              <p class="field-help">Presets for provider routing, secret scrubbing, permission gates, target scope, and local memory controls.</p>
             </div>
             <span class="meta-chip" id="security-profile-badge">Standard</span>
           </div>
@@ -445,7 +445,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
               <span>Trusted local endpoints + Ask Every Action gate + memory paused. Local server routing remains operator-controlled.</span>
             </button>
           </div>
-          <div class="setting-row"><label for="privacy-ephemeral-session">Ephemeral Session<small>Pauses memory recall, memory saves and local outcome learning. Chat transcripts remain saved until you delete them.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-ephemeral-session" data-privacy-toggle="ephemeralSession"></div>
+          <div class="setting-row"><label for="privacy-ephemeral-session">Pause memory &amp; learning<small>Temporarily stops recall, memory saves and local learning. Saved chats become eligible again when resumed. Choose Clean Slate in a chat to keep it excluded, or delete its saved data.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-ephemeral-session" data-privacy-toggle="ephemeralSession"></div>
           <div class="scope-guard-block">
             <div class="scope-guard-head">
               <h5>Rules-of-Engagement Target Scope (Optional)</h5>
@@ -2044,7 +2044,7 @@ async function updatePrivacySetting(key, value) {
       strictZdr: 'Strict ZDR enforcement',
       localOnly: 'Local-Only airgap',
       redactOutboundSecrets: 'Outbound secret scrubbing',
-      ephemeralSession: 'Ephemeral session',
+      ephemeralSession: 'Memory and learning paused',
     };
     const label = payload.applyProfile
       ? `Security posture set to ${payload.applyProfile === 'lockdown' ? 'Airgap Lockdown' : payload.applyProfile === 'hardened' ? 'Hardened (Red Team / Bounty)' : 'Standard'}.`
