@@ -703,7 +703,8 @@ printf '%s\\n' '{"status":"SUCCESS","response":"{\\"verdict\\":\\"approved\\",\\
     });
     const sysText = msgs.filter(m => m.role === 'system').map(m => m.content).join('\n');
     const asstTexts = msgs.filter(m => m.role === 'assistant').map(m => m.content);
-    assert.match(sysText, /Replace TODO placeholders with real parsing code/);
+    assert.doesNotMatch(sysText, /Replace TODO placeholders with real parsing code/);
+    assert.match(msgs.filter(m => m.role === 'user').map(m => m.content).join('\n'), /Replace TODO placeholders with real parsing code/);
     assert.equal(asstTexts.some(t => t.includes('// TODO: stub')), false);
     assert.equal(asstTexts.some(t => t.includes('Full parser implemented.')), true);
   } finally {

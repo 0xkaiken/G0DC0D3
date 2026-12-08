@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { HttpProvider, catalogMessages } from '../src/providers-http.mjs';
+import { compileInstructions, taskContextData } from '../src/prompts.mjs';
+import { TOOLS } from '../src/tool-schema.mjs';
+
+function context(overrides = {}) {
+  return { task: { id: 'memory-role-fixture', workspaceKind: 'conversation', objective: 'OWNER_OBJECTIVE_CANARY',
+    constraints: ['OWNER_CONSTRAINT_CANARY'], contextMode: 'full', ...overrides }, tools: [], files: [], history: [], followups: [],
+    memories: [{ id: 'memory-canary-id', sourceTaskId: 'source-chat-canary', title: 'Saved preference', content: 'MEMORY_DATA_CANARY', scope: 'global' }],
+    unifiedContext: { activeProjects: ['PROJECT_DATA_CANARY'], recentConversations: [{ title: 'RECENT_CHAT_CANARY', summary: 'RECENT_SUMMARY_CANARY' }] } };
+}
+
+test('persistent memory is reference data, not controller instructions, in both context layouts', () => {
+  for (const nativePrefixStable of [false, true]) {
+    const ctx = { ...context(), nativePrefixStable };
+    assert.doesNotMatch(compileInstructions(ctx), /MEMORY_DATA_CANARY|PROJECT_DATA_CANARY|RECENT_CHAT_CANARY/);
+    const data = taskContextData(ctx);
+    assert.match(data.persistentMemories, /MEMORY_DATA_CANARY/);
+    assert.match(data.persistentMemories, /source-chat-canary/);
+    assert.match(data.unifiedContext, /PROJECT_DATA_CANARY/);
+  }
+});
+
+for (const [protocol, tier] of [['openai-chat', 'standard'], ['openai-responses', 'standard'], ['anthropic', 'standard'], ['openai-chat', 'local']]) test(`${protocol}/${tier} keeps recalled data out of privileged wire roles`, async t => {
+  const bodies = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    bodies.push(JSON.parse(Buffer.concat(chunks)));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(protocol === 'anthropic'
+      ? { content: [{ type: 'text', text: 'Synthetic answer.' }], stop_reason: 'end_turn' }
+      : protocol === 'openai-responses'
+        ? { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Synthetic answer.' }] }] }
+        : { choices: [{ message: { content: 'Synthetic answer.' }, finish_reason: 'stop' }] }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const provider = new HttpProvider({ id: 'authority-fixture', model: 'synthetic', protocol, tier, baseUrl: `http://127.0.0.1:${server.address().port}/v1` });
+  const ctx = context({ workingSummary: { semantic: { goalAndState: 'COMPACTED_DATA_CANARY' } }, followups: [{ message: 'OWNER_FOLLOWUP_CANARY' }] });
+  await provider.turn(ctx);
+  await provider.continueTurn(ctx, 'Synthetic partial answer.');
+  await provider.turn({ ...ctx, nativePrefixStable: true, tools: TOOLS.filter(t => t.name === 'repo.read'), history: [
+    { seq: 1, type: 'model.response', data: { providerId: provider.id, response: { type: 'tool', calls: [{ id: 'read-fixture', name: 'repo.read', args: { path: 'fixture.txt' } }] } } },
+    { seq: 2, type: 'tool.completed', data: { callId: 'read-fixture', operationId: 'memory-role-fixture:read-fixture', result: { ok: true, content: 'Synthetic tool result.' } } },
+  ] });
+  for (const body of bodies) {
+    const instructions = JSON.stringify(body.system || body.instructions || body.messages.filter(m => ['system', 'developer'].includes(m.role)));
+    const data = JSON.stringify(body.input || body.messages.filter(m => m.role === 'user'));
+    assert.doesNotMatch(instructions, /MEMORY_DATA_CANARY|PROJECT_DATA_CANARY|RECENT_CHAT_CANARY/);
+    assert.match(data, /MEMORY_DATA_CANARY/);
+    assert.match(data, /OWNER_OBJECTIVE_CANARY/);
+    assert.match(data, /OWNER_CONSTRAINT_CANARY/);
+    assert.match(data, /OWNER_FOLLOWUP_CANARY/);
+    assert.match(data, /COMPACTED_DATA_CANARY/);
+    assert.match(data, /source-chat-canary/);
+  }
+  assert.match(JSON.stringify(bodies[2]), /Synthetic tool result\./, 'native replay retains the paired tool result');
+});
+
+test('catalog memory, compacted summaries and model coaching cannot become system instructions', () => {
+  const ctx = context({ workingSummary: { semantic: { goalAndState: 'COMPACTED_DATA_CANARY' } },
+    metacognitionBrief: 'MODEL_BRIEF_CANARY', overseerGuidance: 'OVERSEER_DATA_CANARY' });
+  const messages = catalogMessages(ctx);
+  const instructions = messages.filter(m => ['system', 'developer'].includes(m.role)).map(m => m.content).join('\n');
+  const data = messages.filter(m => m.role === 'user').map(m => m.content).join('\n');
+  assert.doesNotMatch(instructions, /MEMORY_DATA_CANARY|PROJECT_DATA_CANARY|COMPACTED_DATA_CANARY|MODEL_BRIEF_CANARY|OVERSEER_DATA_CANARY/);
+  assert.match(instructions, /OWNER_CONSTRAINT_CANARY/, 'explicit owner constraints remain authoritative');
+  for (const marker of ['MEMORY_DATA_CANARY', 'PROJECT_DATA_CANARY', 'COMPACTED_DATA_CANARY', 'MODEL_BRIEF_CANARY', 'OVERSEER_DATA_CANARY', 'OWNER_OBJECTIVE_CANARY']) assert.ok(data.includes(marker), marker);
+});
+
+test('Clean Slate excludes recalled reference data in all prompt layouts', () => {
+  const ctx = context({ contextMode: 'clean' });
+  assert.doesNotMatch(JSON.stringify([compileInstructions(ctx), taskContextData(ctx), catalogMessages(ctx)]), /MEMORY_DATA_CANARY|PROJECT_DATA_CANARY|RECENT_CHAT_CANARY/);
+});

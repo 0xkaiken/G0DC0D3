@@ -165,7 +165,8 @@ export function formatPersistentMemoryBlock(memories = [], { contextMode = 'unif
     const scopeLabel = mem.scope === 'global' ? 'global' : 'project';
     const kindLabel = mem.kind && mem.kind !== 'fact' ? `:${mem.kind}` : '';
     const tagsText = Array.isArray(mem.tags) && mem.tags.length ? ` [${mem.tags.join(', ')}]` : '';
-    const entry = `- (${scopeLabel}${kindLabel}) **${mem.title}**${tagsText}: ${mem.content}`;
+    const provenance = [mem.id ? `memory ${String(mem.id).slice(0, 80)}` : '', mem.sourceTaskId ? `source chat ${String(mem.sourceTaskId).slice(0, 120)}` : ''].filter(Boolean).join('; ');
+    const entry = `- (${scopeLabel}${kindLabel}${provenance ? `; ${provenance}` : ''}) **${mem.title}**${tagsText}: ${mem.content}`;
     if (used + entry.length + 1 > cap) {
       const remaining = cap - used - 2;
       if (remaining > 40) lines.push(`${entry.slice(0, remaining - 1).trimEnd()}…`);
@@ -474,7 +475,7 @@ function buildRealWorldInstructions(context = {}) {
   const guidanceBlock = context.projectGuidance || extractProjectGuidance(files);
   const dynamicTail = isNativeReplay
     ? `\n\nEnvironment:\n${envLines.join('\n')}`
-    : `\n\nEnvironment:\n${envLines.join('\n')}${guidanceBlock}${formatPersistentMemoryBlock(context.memories, { contextMode: task.contextMode })}${formatUnifiedContextBlock(context.unifiedContext, { contextMode: task.contextMode })}`;
+    : `\n\nEnvironment:\n${envLines.join('\n')}${guidanceBlock}`;
   return { staticPrefix, dynamicTail };
 }
 
@@ -580,14 +581,14 @@ export function taskContextData(context) {
       tools: (context.tools || []).map(tool => tool.name)
     },
     ownerChecks: (task.checks || []).map(({ name, command }) => ({ name, command })),
-    // When nativePrefixStable is true, volatile stack/guidance/memories are intentionally kept out of `system`
-    // for 100% turn-invariant KV-cache hits; deliver them here so Turn 1 & non-tool chats still receive them!
+    // Native replay moves volatile environment context here for cache stability.
+    // Recalled memory always belongs in reference data, regardless of layout.
     ...(context.nativePrefixStable && (context.detectedStack?.length || files.length) ? { detectedStack: context.detectedStack?.length ? context.detectedStack : detectWorkspaceStack(files) } : {}),
     ...(context.nativePrefixStable && (context.projectGuidance || extractProjectGuidance(files)) ? { projectGuidance: (context.projectGuidance || extractProjectGuidance(files)).trim() } : {}),
-    ...(context.nativePrefixStable && Array.isArray(context.memories) && context.memories.length
+    ...(!task.fixtureId && Array.isArray(context.memories) && context.memories.length && task.contextMode !== 'clean'
       ? { persistentMemories: formatPersistentMemoryBlock(context.memories, { contextMode: task.contextMode }) }
       : {}),
-    ...(context.nativePrefixStable && context.unifiedContext
+    ...(!task.fixtureId && context.unifiedContext && !['clean', 'minimal'].includes(task.contextMode)
       ? { unifiedContext: formatUnifiedContextBlock(context.unifiedContext, { contextMode: task.contextMode }) }
       : {}),
     learning: learning ? {
@@ -638,7 +639,7 @@ export function formatCompactTurnContext(context) {
   const shellNet = execEnabled && task.execution?.network === true;
   const hasWeb = (context.tools || []).some(t => t.name === 'web.search' || t.name === 'web.fetch' || t.name === 'browser.open');
   parts.push(`<environment>\nworkspace_kind: ${task.workspaceKind || 'project'}\nplan_mode: ${Boolean(task.planMode)}\nshell_commands: ${execEnabled ? 'enabled' : 'disabled'}\nshell_network: ${shellNet ? 'enabled' : 'disabled'}\nweb_and_browser_tools: ${hasWeb ? 'enabled' : 'disabled'}\n</environment>`);
-  if (task.workingSummary) parts.push(`<working_summary>\n${String(task.workingSummary).slice(0, 4000)}\n</working_summary>`);
+  if (task.workingSummary) parts.push(`<working_summary>\n${JSON.stringify(task.workingSummary)}\n</working_summary>`);
   if (Array.isArray(files) && files.length) {
     const fileLines = files.slice(0, 40).map(f => `- ${f.path} (${f.bytes ?? 0}B${f.omitted ? ', omitted — use repo.read' : ''})`);
     parts.push(`<workspace_files count="${files.length}">\n${fileLines.join('\n')}\n</workspace_files>`);
@@ -651,6 +652,9 @@ export function formatCompactTurnContext(context) {
     if (ucBlock) parts.push(`<unified_context>\n${ucBlock.trim()}\n</unified_context>`);
   }
   parts.push(`<objective>\n${task.objective || ''}\n</objective>`);
+  const constraints = task.codeWorkspace ? (task.constraints || []).filter(text => !text.startsWith('No project is attached.')) : task.constraints || [];
+  if (constraints.length) parts.push(`<owner_constraints>\n${JSON.stringify(constraints)}\n</owner_constraints>`);
+  if (task.followups?.length) parts.push(`<owner_followups>\n${JSON.stringify(task.followups)}\n</owner_followups>`);
   return parts.join('\n\n');
 }
 

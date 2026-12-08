@@ -128,6 +128,8 @@ function buildVolatileStateTail(context, emittedUserTexts = new Set()) {
       const out = {};
       if (Array.isArray(context?.memories) && context.memories.length) {
         out.memories = context.memories.slice(0, memLimit).map(m => ({
+          ...(m?.id ? { id: String(m.id).slice(0, 80) } : {}),
+          ...(m?.sourceTaskId ? { sourceTaskId: String(m.sourceTaskId).slice(0, 120) } : {}),
           title: String(m?.title || '').slice(0, 120),
           scope: m?.scope || 'global',
           content: String(m?.content || '').slice(0, memChars),

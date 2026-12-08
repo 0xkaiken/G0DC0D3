@@ -16,7 +16,7 @@ import {
 import { compileInstructions } from '../src/prompts.mjs';
 import { TOOLS } from '../src/tool-schema.mjs';
 import { createApp } from '../src/server.mjs';
-import { HttpProvider } from '../src/providers.mjs';
+import { HttpProvider, catalogMessages } from '../src/providers.mjs';
 import { effectiveTurnTimeoutMs } from '../src/runtime.mjs';
 
 test('transparency config normalizes prompt overrides, tool schema edits, and lab injections', () => {
@@ -374,20 +374,22 @@ test('Prompt Management 2.0: prefix-cache stability, memory dedup, Direct Chat m
   const cachePrefixPct = (common / p1.length) * 100;
   assert.ok(cachePrefixPct >= 80, `Expected >= 80% byte-identical system prompt prefix after file creation, got ${cachePrefixPct.toFixed(1)}%`);
 
-  // 3. Persistent memories appear once in system prompt (not duplicated in taskContextData) AND now appear in Direct Chat
+  // 3. Persistent memories appear once as reference data, including Direct Chat.
   const sampleMem = [{ id: 'm1', scope: 'global', kind: 'preference', title: 'Test runner', content: 'Always use node:test', tags: ['test'] }];
   const agentSys = compileInstructions({ task: baseTask, files: [], tools: [], memories: sampleMem });
-  assert.match(agentSys, /## Persistent Memory/);
-  assert.match(agentSys, /Always use node:test/);
+  assert.doesNotMatch(agentSys, /## Persistent Memory|Always use node:test/);
   const tcd = taskContextData({ task: baseTask, files: [], history: [], tools: [], memories: sampleMem });
-  assert.equal(tcd.memories, undefined, 'taskContextData must not duplicate memories already in system prompt');
+  assert.match(tcd.persistentMemories, /Always use node:test/);
+  assert.equal((JSON.stringify(tcd).match(/Always use node:test/g) || []).length, 1);
 
   const directSys = buildCatalogSystemPrompt({
     task: { id: 't-dc', objective: 'hi frne!', workspaceKind: 'conversation', persona: 'plinian', effort: 'fast' },
     tools: TOOLS,
     memories: sampleMem,
   }, { enableTools: true });
-  assert.match(directSys, /Always use node:test/, 'Direct Chat must receive persistent memories');
+  assert.doesNotMatch(directSys, /Always use node:test/);
+  const directData = catalogMessages({ task: baseTask, history: [], memories: sampleMem }).filter(m => m.role === 'user');
+  assert.match(JSON.stringify(directData), /Always use node:test/, 'Direct Chat receives persistent memories as data');
   assert.doesNotMatch(directSys, /Tool Playbook:/, 'Fast casual greeting must omit verbose Tool Playbook while keeping toolsHeader');
   assert.doesNotMatch(directSys, /Live Preview Canvas/, 'Non-visual greeting must not include Live Preview Canvas');
 
