@@ -98,6 +98,16 @@ export class Store {
             ins.run(r.id, r.scope, r.title, r.content, tagText);
           }
         }
+        // Core secure_delete does not remove FTS5 delete-key remnants. Enable
+        // the index's separate setting and rebuild legacy segments once.
+        const secureFts = this.db.prepare("SELECT v FROM memories_fts_config WHERE k='secure-delete'").get()?.v === 1;
+        if (!secureFts) {
+          this.db.exec("INSERT INTO memories_fts(memories_fts, rank) VALUES('secure-delete', 1)");
+          if (existingFts) {
+            this.db.exec("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')");
+            this.checkpointDeletedData();
+          }
+        }
         this.hasMemoryFts = true;
       } catch {
         this.hasMemoryFts = false;
@@ -632,7 +642,7 @@ export class Store {
     this._stmt('DELETE FROM tasks WHERE id=?').run(taskId);
   }
   purgeTask(taskId) {
-    return this.transaction(() => {
+    const result = this.transaction(() => {
       const task = this.getTask(taskId);
       if (!task) return { deleted: false, task: null };
       // Recursively purge any child crew worker tasks so transcripts never orphan in SQLite.
@@ -647,6 +657,17 @@ export class Store {
       }
       return { deleted: true, task };
     });
+    if (result.deleted) this.checkpointDeletedData();
+    return result;
+  }
+  checkpointDeletedData() {
+    if (this.closed || this._txDepth > 0) return false;
+    // Best effort when another reader holds a snapshot. This clears the active
+    // DB/WAL, not filesystem snapshots, backups or SSD historical blocks.
+    try {
+      const result = this._stmt('PRAGMA wal_checkpoint(TRUNCATE)').get();
+      return Number(result?.busy) === 0;
+    } catch { return false; }
   }
   shredAndCompact() {
     if (this.closed) return;

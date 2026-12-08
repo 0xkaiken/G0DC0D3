@@ -115,3 +115,14 @@ Protocol references: [Ollama](https://github.com/ollama/ollama/blob/main/docs/ap
 [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server-schema.cpp),
 [vLLM](https://docs.vllm.ai/en/stable/features/reasoning_outputs/),
 [Claude](https://platform.claude.com/docs/en/build-with-claude/thinking).
+
+### Memory deletion and local history
+
+Memory deletion removes the memory row, its search-index entries and pin/mute
+references together. Bulk deletion uses the same transaction. Existing search
+indexes are rebuilt once when secure deletion is enabled, and deletions attempt
+to truncate the current SQLite journal. Editing a memory also removes its old
+index terms. A separate database reader can delay journal cleanup. This does not
+erase copies in chat transcripts, exports, backups, filesystem snapshots or SSD
+history. Soft “forget” archives a memory; hard delete removes it from the memory
+store. Full Burn Bag additionally removes saved chats when requested.

@@ -472,6 +472,7 @@ export class MemoryStore {
     });
 
     this.syncMarkdown();
+    if (!created) this.store.checkpointDeletedData();
     return { ok: true, memory, created, supersededIds };
   }
 
@@ -480,23 +481,32 @@ export class MemoryStore {
       throw error('INVALID_MEMORY', 'Memory id must be a non-empty string.');
     }
     const cleanId = id.trim();
-    const scopes = allowedScopes === null ? null : allowedScopes.map(normalizeMemoryScope);
-    const deleted = this.store.transaction(() => {
-      const info = scopes === null
-        ? this._stmt('DELETE FROM memories WHERE id = ?').run(cleanId)
-        : this._stmt('DELETE FROM memories WHERE id = ? AND scope IN (SELECT value FROM json_each(?))').run(cleanId, JSON.stringify(scopes));
-      const didDelete = Number(info.changes) > 0;
-      if (didDelete && this.hasFts) {
-        try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(cleanId); } catch {}
-      }
-      if (didDelete) {
-        const policy = this.getControlPolicy();
-        this.updateControlPolicy({ mutedIds: policy.mutedIds.filter(x => x !== cleanId), pinnedIds: policy.pinnedIds.filter(x => x !== cleanId) });
-      }
-      return didDelete;
-    });
-    if (deleted) this.syncMarkdown();
+    const deleted = this._deleteMemories([cleanId], { allowedScopes }).length > 0;
     return { ok: true, id: cleanId, deleted };
+  }
+
+  _deleteMemories(ids, { allowedScopes = null } = {}) {
+    const scopes = allowedScopes === null ? null : allowedScopes.map(normalizeMemoryScope);
+    const deletedIds = this.store.transaction(() => {
+      const rows = scopes === null
+        ? this._stmt('DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?)) RETURNING id').all(JSON.stringify(ids))
+        : this._stmt('DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?)) AND scope IN (SELECT value FROM json_each(?)) RETURNING id').all(JSON.stringify(ids), JSON.stringify(scopes));
+      const deleted = rows.map(row => row.id);
+      if (deleted.length && this.hasFts) {
+        this._stmt('DELETE FROM memories_fts WHERE id IN (SELECT value FROM json_each(?))').run(JSON.stringify(deleted));
+      }
+      if (deleted.length) {
+        const removed = new Set(deleted);
+        const policy = this.getControlPolicy();
+        this.updateControlPolicy({ mutedIds: policy.mutedIds.filter(x => !removed.has(x)), pinnedIds: policy.pinnedIds.filter(x => !removed.has(x)) });
+      }
+      return deleted;
+    });
+    if (deletedIds.length) {
+      this.syncMarkdown();
+      this.store.checkpointDeletedData();
+    }
+    return deletedIds;
   }
 
   /**
@@ -509,18 +519,18 @@ export class MemoryStore {
     if (!cleanQuery) throw error('INVALID_MEMORY', 'Provide a non-empty query or topic to forget.');
     const found = this.searchMemories({ query: cleanQuery, scope, includeGlobal, limit }).memories;
     if (!found.length) return { ok: true, forgottenCount: 0, forgottenIds: [], hard: Boolean(hard) };
+    if (hard) {
+      const forgottenIds = this._deleteMemories(found.map(mem => mem.id));
+      return { ok: true, forgottenCount: forgottenIds.length, forgottenIds, hard: true };
+    }
 
     const now = new Date().toISOString();
     const forgottenIds = [];
     this.store.transaction(() => {
       for (const mem of found) {
-        if (hard) {
-          this._stmt('DELETE FROM memories WHERE id = ?').run(mem.id);
-        } else {
-          this._stmt('UPDATE memories SET valid_until = ? WHERE id = ? AND valid_until IS NULL').run(now, mem.id);
-        }
+        this._stmt('UPDATE memories SET valid_until = ? WHERE id = ? AND valid_until IS NULL').run(now, mem.id);
         if (this.hasFts) {
-          try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(mem.id); } catch {}
+          this._stmt('DELETE FROM memories_fts WHERE id = ?').run(mem.id);
         }
         forgottenIds.push(mem.id);
       }
@@ -998,15 +1008,14 @@ export class MemoryStore {
         'UPDATE memories SET title = ?, content = ?, tags = ?, kind = ?, scope = ?, importance = ?, updated_at = ? WHERE id = ?'
       ).run(nextTitle, nextContent, tagsJson, nextKind, nextScope, nextImportance, now, cleanId);
       if (this.hasFts) {
-        try {
-          this._stmt('DELETE FROM memories_fts WHERE id = ?').run(cleanId);
-          this._stmt('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)').run(
-            cleanId, nextScope, nextTitle, nextContent, nextTags.join(' ')
-          );
-        } catch {}
+        this._stmt('DELETE FROM memories_fts WHERE id = ?').run(cleanId);
+        this._stmt('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)').run(
+          cleanId, nextScope, nextTitle, nextContent, nextTags.join(' ')
+        );
       }
     });
     this.syncMarkdown();
+    this.store.checkpointDeletedData();
     const updated = hydrateRow(this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ?`).get(cleanId));
     return {
       memory: { ...updated, muted: mutedSet.has(cleanId), pinned: pinnedSet.has(cleanId) },
@@ -1023,12 +1032,7 @@ export class MemoryStore {
     let affected = 0;
 
     if (action === 'delete') {
-      for (const id of cleanIds) {
-        if (this.deleteMemory(id)?.deleted) affected++;
-        mutedSet.delete(id);
-        pinnedSet.delete(id);
-      }
-      this.updateControlPolicy({ mutedIds: [...mutedSet], pinnedIds: [...pinnedSet] });
+      affected = this._deleteMemories(cleanIds).length;
       return { action, affected, policy: this.getControlPolicy() };
     }
     if (action === 'mute') {
