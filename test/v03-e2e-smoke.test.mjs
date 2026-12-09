@@ -11,6 +11,7 @@ import { Broker, sha256 } from '../src/broker.mjs';
 import { Runtime, normalizePolicy } from '../src/runtime.mjs';
 import { gitInit, gitLog } from '../src/git.mjs';
 import { BrowserPool, findChromiumBinary } from '../src/browser-env.mjs';
+import { waitFor } from './helpers/wait-for.mjs';
 
 test('Browsing tool E2E: Shadow DOM, modal prioritization, async SPA wait, network 500 capture, and select option diagnostics', async t => {
   const binary = await findChromiumBinary();
@@ -394,8 +395,26 @@ test('Desktop UI E2E in real headless Chromium: live token/cost meter, Live Prev
   };
 
   const app = await createApp({ dataDir: dir, auth: false, providers: new Map([[pricedProvider.id, pricedProvider]]) });
+  // Setup closes only after its acknowledgement arrives. Exercise a slow reply
+  // so this smoke test cannot assume that pressing Escape closes it immediately.
+  let delayedSetupReplies = 0;
+  app.server.prependListener('request', (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/api/setup') return;
+    delayedSetupReplies++;
+    const end = res.end.bind(res);
+    res.end = (...args) => { setTimeout(() => end(...args), 3000); return res; };
+  });
   const root = await app.listen(0);
   const pool = new BrowserPool();
+  const act = pool.act.bind(pool);
+  t.mock.method(pool, 'act', async (id, args, options) => {
+    try { return await act(id, args, options); }
+    catch (error) {
+      const ui = await pool.evaluate(id, { expression: `({dialogs:[...document.querySelectorAll('dialog[open]')].map(d=>d.id),loading:document.querySelector('#initial-loading')?.checkVisibility(),refreshing,selectedId})` }).catch(() => null);
+      error.message += ` Action: ${JSON.stringify(args)}; UI: ${ui?.result || 'unavailable'}`;
+      throw error;
+    }
+  });
   t.after(async () => {
     await pool.closeAll();
     await app.close();
@@ -422,7 +441,10 @@ test('Desktop UI E2E in real headless Chromium: live token/cost meter, Live Prev
     `unexpected startup errors: ${JSON.stringify(opened.consoleErrors)} | text: ${opened.text.slice(0, 300)}`
   );
 
-  // If sidebar is collapsed or first-run tour is open, handle cleanly and click our task
+  const uiReady = async expression => JSON.parse((await pool.evaluate('ui-smoke', { expression })).result);
+  // The initial refresh can open setup after the task button first appears.
+  await waitFor(() => uiReady(`Boolean(window.G0DApp && !refreshing && state.setup && !document.querySelector('#initial-loading')?.checkVisibility())`), 'initial workspace state and setup');
+  // If sidebar is collapsed or first-run setup is open, handle it before clicking our task.
   const diag = JSON.parse((await pool.evaluate('ui-smoke', {
     expression: `({
       hasBtn: Boolean(document.querySelector('[data-select-task="${task.id}"]')),
@@ -435,8 +457,10 @@ test('Desktop UI E2E in real headless Chromium: live token/cost meter, Live Prev
   })).result);
   assert.ok(diag.hasBtn, `expected task button in DOM, got diag=${JSON.stringify(diag)} text=${opened.text.slice(0, 250)}`);
   if (diag.dialogs.length) {
-    await pool.act('ui-smoke', { action: 'press', key: 'Escape', waitMs: 200 }, { privacy: { localOnly: true } });
+    await pool.act('ui-smoke', { action: 'press', key: 'Escape', waitMs: 0 }, { privacy: { localOnly: true } });
+    await waitFor(() => uiReady(`!document.querySelector('dialog[open]') && state.setup?.status === 'deferred'`), 'setup acknowledgement and dialog closure');
   }
+  assert.equal(delayedSetupReplies, 1, 'the slow setup acknowledgement must be exercised');
   if (!diag.btnRect || diag.btnRect.w < 2) {
     await pool.act('ui-smoke', { action: 'click', selector: '#sidebar-toggle', waitMs: 300 }, { privacy: { localOnly: true } });
   }
