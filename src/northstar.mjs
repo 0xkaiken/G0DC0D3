@@ -8,9 +8,8 @@ import { promisify } from 'node:util';
 import { hasGit, gitInit, gitCommit, SAFE_GIT_FLAGS, neutralizeRepoGitConfigFlags } from './git.mjs';
 import { HARD_DENY_SHELL_RULES } from './permissions.mjs';
 import { runCommand } from './runner.mjs';
-import { isPathWithin, killProcessTree, nullDevicePath, pathsEqual, resolveGitBinary, spawnWindowsKeepAwake, windowsProtectedSubtrees } from './win-native.mjs';
+import { isPathWithin, killProcessTree, nullDevicePath, pathsEqual, requireGitBinary, spawnWindowsKeepAwake, windowsProtectedSubtrees } from './win-native.mjs';
 
-const GIT_BIN = resolveGitBinary();
 const NULL_DEV = nullDevicePath();
 const execFileAsync = promisify(execFile);
 
@@ -432,9 +431,9 @@ export async function runShellCommand(command, cwd, { timeoutMs = 120_000, signa
 }
 
 async function gitExec(args, cwd, { configRepoRoot = cwd, trim = true } = {}) {
-  if (!GIT_BIN) throw Object.assign(new Error('Install Git for Windows or configure an absolute G0D_GIT_BINARY.'), { code: 'GIT_UNAVAILABLE' });
+  const gitBinary = requireGitBinary(cwd);
   const extraFlags = configRepoRoot ? await neutralizeRepoGitConfigFlags(configRepoRoot) : [];
-  const { stdout } = await execFileAsync(GIT_BIN, [...SAFE_GIT_FLAGS, ...extraFlags, ...args], {
+  const { stdout } = await execFileAsync(gitBinary, [...SAFE_GIT_FLAGS, ...extraFlags, ...args], {
     cwd,
     maxBuffer: 8 * 1024 * 1024,
     windowsHide: true,
@@ -846,8 +845,9 @@ export class NorthStarManager {
         GIT_TERMINAL_PROMPT: '0',
         ...(!repoIsGit ? { GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(run.repoPath)) } : {}),
       };
-      await execFileAsync(GIT_BIN, [...SAFE_GIT_FLAGS, ...extraFlags, 'apply', '--check', patchPath], { cwd: run.repoPath, env: applyEnv, windowsHide: true });
-      await execFileAsync(GIT_BIN, [...SAFE_GIT_FLAGS, ...extraFlags, 'apply', patchPath], { cwd: run.repoPath, env: applyEnv, windowsHide: true });
+      const gitBinary = requireGitBinary(run.repoPath);
+      await execFileAsync(gitBinary, [...SAFE_GIT_FLAGS, ...extraFlags, 'apply', '--check', patchPath], { cwd: run.repoPath, env: applyEnv, windowsHide: true });
+      await execFileAsync(gitBinary, [...SAFE_GIT_FLAGS, ...extraFlags, 'apply', patchPath], { cwd: run.repoPath, env: applyEnv, windowsHide: true });
       return { ok: true, applied: true, championSha: run.championSha, bestScore: run.bestScore, patchPath };
     } catch (err) {
       throw nsError(`Could not cleanly apply champion patch to ${run.repoPath}: ${err.stderr || err.message}`, 'APPLY_CONFLICT', 409);

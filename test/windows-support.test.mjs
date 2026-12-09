@@ -29,8 +29,27 @@ test('Windows host tools require literal authenticated gh arguments and configur
   assert.equal(parseWindowsAuthenticatedGh('gh pr view 42 --web'), null);
   assert.equal(parseWindowsAuthenticatedGh('gh pr view 42 --repo 100%'), null);
   assert.equal(resolveGitBinary({ ProgramFiles: 'relative', 'ProgramFiles(x86)': 'relative', G0D_GIT_BINARY: 'git.exe' }, 'win32'), null);
-  assert.equal(resolveGitBinary({}, 'linux'), 'git');
-  assert.equal(resolveGitBinary({ G0D_GIT_BINARY: '/custom/bin/git' }, 'darwin'), '/custom/bin/git');
+});
+
+test('Git discovery resolves only absolute candidates outside the repository', async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'g0d-git-resolver-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'repo');
+  const host = path.join(root, 'host');
+  await mkdir(repo);
+  await mkdir(host);
+  const name = process.platform === 'win32' ? 'git.exe' : 'git';
+  const inRepo = path.join(repo, name), outside = path.join(host, name);
+  await writeFile(inRepo, 'inert repository fixture', { mode: 0o755 });
+  await writeFile(outside, 'inert operator fixture', { mode: 0o755 });
+  const env = {
+    PATH: ['', '.', 'relative-bin', repo, host].join(path.delimiter),
+    ProgramFiles: 'relative', 'ProgramFiles(x86)': 'relative',
+  };
+  const found = resolveGitBinary({ ...env, G0D_GIT_BINARY: inRepo }, process.platform, { cwd: repo });
+  assert.ok(found && path.isAbsolute(found));
+  assert.equal(isPathWithin(found, repo), false);
+  assert.equal(resolveGitBinary({ ...env, G0D_GIT_BINARY: outside }, process.platform, { cwd: repo }), outside);
 });
 
 test('Windows sandbox manifest & platform classification enforce AppContainer + JobObject defaults', () => {

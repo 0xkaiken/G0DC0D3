@@ -1,9 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { falseCommandPath, nullDevicePath, pathsEqual, resolveGitBinary } from './win-native.mjs';
+import { falseCommandPath, nullDevicePath, pathsEqual, requireGitBinary } from './win-native.mjs';
 
-const GIT = resolveGitBinary();
 const NULL_DEV = nullDevicePath();
 const FALSE_CMD = falseCommandPath();
 const MAX_OUTPUT = 32768;
@@ -27,7 +26,6 @@ function sanitizedGitEnv(extra = {}) {
 }
 
 export async function neutralizeRepoGitConfigFlags(repoRoot) {
-  if (!GIT) throw Object.assign(new Error('Install Git for Windows or configure an absolute G0D_GIT_BINARY.'), { code: 'GIT_UNAVAILABLE' });
   const extra = [];
   if (!repoRoot) return extra;
   const dotGit = path.join(repoRoot, '.git');
@@ -38,7 +36,7 @@ export async function neutralizeRepoGitConfigFlags(repoRoot) {
   }
   const ceiling = path.dirname(path.resolve(repoRoot));
   const raw = await new Promise((resolve, reject) => {
-    execFile(GIT, [...SAFE_GIT_FLAGS, 'config', '--includes', '--list', '--null'], {
+    execFile(requireGitBinary(repoRoot), [...SAFE_GIT_FLAGS, 'config', '--includes', '--list', '--null'], {
       cwd: repoRoot,
       timeout: 4000,
       maxBuffer: MAX_BUFFER,
@@ -87,11 +85,11 @@ export async function neutralizeRepoGitConfigFlags(repoRoot) {
 }
 
 async function run(args, { cwd, timeout = 5000 } = {}) {
-  if (!GIT) throw Object.assign(new Error('Install Git for Windows or configure an absolute G0D_GIT_BINARY.'), { code: 'GIT_UNAVAILABLE' });
+  const gitBinary = requireGitBinary(cwd);
   const extraFlags = cwd ? await neutralizeRepoGitConfigFlags(cwd) : [];
   return new Promise((resolve, reject) => {
     const ceiling = cwd ? path.dirname(path.resolve(cwd)) : undefined;
-    execFile(GIT, [...SAFE_GIT_FLAGS, ...extraFlags, ...args], {
+    execFile(gitBinary, [...SAFE_GIT_FLAGS, ...extraFlags, ...args], {
       cwd,
       timeout,
       maxBuffer: MAX_BUFFER,

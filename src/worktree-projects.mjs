@@ -8,18 +8,17 @@ import { neutralizeRepoGitConfigFlags } from './git.mjs';
 import { patchRequestBody } from './providers.mjs';
 import { prepareOutboundRequest } from './privacy.mjs';
 import { runCommand } from './runner.mjs';
-import { falseCommandPath, nullDevicePath, pathsEqual, resolveGitBinary } from './win-native.mjs';
+import { falseCommandPath, nullDevicePath, pathsEqual, requireGitBinary } from './win-native.mjs';
 
-const GIT_BIN = resolveGitBinary();
 const NULL_DEV = nullDevicePath();
 const FALSE_CMD = falseCommandPath();
 
 async function git(cwd, args, input) {
-  if (!GIT_BIN) throw Object.assign(new Error('Install Git for Windows or configure an absolute G0D_GIT_BINARY.'), { code: 'GIT_UNAVAILABLE' });
+  const gitBinary = requireGitBinary(cwd);
   const extraFlags = cwd ? await neutralizeRepoGitConfigFlags(cwd) : [];
   return new Promise((resolve, reject) => {
     const child = execFile(
-      GIT_BIN,
+      gitBinary,
       [
         '-c', `core.hooksPath=${NULL_DEV}`,
         '-c', 'core.fsmonitor=false',

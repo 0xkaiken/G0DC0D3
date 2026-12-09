@@ -151,13 +151,7 @@ export function createServiceStatus({
       }
 
       // 2. Git (`git`)
-      const gitBin = await findBinary([
-        environment.G0D_GIT_BINARY && path.isAbsolute(environment.G0D_GIT_BINARY) ? environment.G0D_GIT_BINARY : null,
-        ...(process.platform === 'win32'
-          ? [resolveGitBinary(environment, 'win32')]
-          : [...String(environment.PATH || '').split(path.delimiter).filter(path.isAbsolute).map(dir => path.join(dir, 'git')),
-            '/opt/homebrew/bin/git', '/usr/local/bin/git', '/usr/bin/git'])
-      ]);
+      const gitBin = resolveGitBinary(environment);
       let gitVersion = null;
       if (gitBin) {
         const verRes = await runProbe(gitBin, ['--version'], env, probeTimeoutMs);

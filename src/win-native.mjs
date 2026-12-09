@@ -9,7 +9,7 @@
  */
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { accessSync, constants as fsConstants, existsSync, promises as fs, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, promises as fs, readFileSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -387,25 +387,50 @@ export function killProcessTreeSync(pid) {
  * @param {Record<string, string | undefined>} [env]
  * @param {string} [platform]
  */
-export function resolveGitBinary(env = process.env, platform = process.platform) {
-  const flavor = platform === 'win32' ? path.win32 : path.posix;
-  const override = String(env?.G0D_GIT_BINARY || '').trim();
-  if (platform !== 'win32') return flavor.isAbsolute(override) ? override : 'git';
-  if (flavor.isAbsolute(override) && /\.exe$/i.test(override) && isRegularFileSync(override)) return override;
+export function resolveGitBinary(env = process.env, platform = process.platform, { cwd = process.cwd() } = {}) {
+  const windows = platform === 'win32';
+  const flavor = windows ? path.win32 : path.posix;
+  const isAbsolute = p => windows ? /^[A-Za-z]:[\\\\/]/.test(p) : flavor.isAbsolute(p);
+  const canonical = p => { try { return realpathSync(p); } catch { return null; } };
+  const excluded = [cwd].filter(Boolean).flatMap(root => [root, canonical(root)].filter(Boolean));
+  const executable = windows ? 'git.exe' : 'git';
   const programFiles = env.ProgramFiles || 'C:\\Program Files';
   const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
-  const fixed = [
-    flavor.join(programFiles, 'Git', 'cmd', 'git.exe'),
-    flavor.join(programFiles, 'Git', 'mingw64', 'bin', 'git.exe'),
-    flavor.join(programFiles, 'Git', 'bin', 'git.exe'),
-    flavor.join(programFilesX86, 'Git', 'cmd', 'git.exe'),
+  const home = windows ? env.USERPROFILE : env.HOME;
+  const fixed = windows ? [
+    flavor.join(programFiles, 'Git', 'cmd', executable),
+    flavor.join(programFiles, 'Git', 'mingw64', 'bin', executable),
+    flavor.join(programFiles, 'Git', 'bin', executable),
+    flavor.join(programFilesX86, 'Git', 'cmd', executable),
+    ...(home && isAbsolute(home) ? [flavor.join(home, 'AppData', 'Local', 'Programs', 'Git', 'cmd', executable)] : []),
+  ] : [
+    '/usr/bin/git', '/opt/homebrew/bin/git', '/usr/local/bin/git', '/bin/git',
+    '/run/current-system/sw/bin/git',
+    ...(home && isAbsolute(home) ? [flavor.join(home, '.nix-profile', 'bin', executable)] : []),
   ];
-  for (const c of fixed) {
-    if (flavor.isAbsolute(c) && isRegularFileSync(c)) return c;
+  const pathDirs = String(env.PATH || env.Path || '').split(windows ? ';' : ':')
+    .map(p => p.trim().replace(/^"(.*)"$/, '$1')).filter(isAbsolute);
+  const override = String(env.G0D_GIT_BINARY || '').trim();
+  for (const candidate of [override, ...fixed, ...pathDirs.map(dir => flavor.join(dir, executable))]) {
+    if (!isAbsolute(candidate) || (windows && !/\.exe$/i.test(candidate))) continue;
+    if (excluded.some(root => isPathWithin(candidate, root, platform))) continue;
+    const resolved = canonical(candidate);
+    if (!resolved || !isAbsolute(resolved) ||
+        excluded.some(root => isPathWithin(resolved, root, platform))) continue;
+    try {
+      const stat = statSync(resolved);
+      if (!stat.isFile() || (!windows && (stat.mode & 0o022))) continue;
+      accessSync(resolved, windows ? fsConstants.R_OK : fsConstants.X_OK);
+      return resolved;
+    } catch {}
   }
-  // Never allow CreateProcess to search the repository for a Git executable.
-  // A nonstandard Windows install must be configured with an absolute path.
   return null;
+}
+
+export function requireGitBinary(cwd) {
+  const binary = resolveGitBinary(process.env, process.platform, { cwd });
+  if (!binary) throw fault('GIT_UNAVAILABLE', 'Install Git or configure a trusted absolute G0D_GIT_BINARY outside the workspace.');
+  return binary;
 }
 
 // Native NTFS access checks; this invocation passes only the path, never credentials.
@@ -691,6 +716,7 @@ export function buildWindowsSandboxManifest({
     memoryLimitMb: Number.isInteger(memoryLimitMb) && memoryLimitMb > 0 ? memoryLimitMb : 0,
     timeoutMs: Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0,
     stdinMode,
+    supervisorPid: process.pid,
   };
 }
 
@@ -846,8 +872,8 @@ export function renderWindowsTaskXml(job, { nodePath = process.execPath, cliPath
   if (dataDir) argsList.push('--data', dataDir);
   const argsStr = argsList.map(quoteWindowsExecutableArg).join(' ');
   const startBoundary = job.kind === 'once' && job.runAt && !Number.isNaN(Date.parse(job.runAt))
-    ? new Date(job.runAt).toISOString().replace(/\.\d{3}Z$/, 'Z')
-    : new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    ? new Date(job.runAt).toISOString()
+    : new Date().toISOString();
   const triggerXml = job.kind === 'once'
     ? `    <TimeTrigger>\n      <StartBoundary>${esc(startBoundary)}</StartBoundary>\n      <Enabled>true</Enabled>\n    </TimeTrigger>`
     : `    <TimeTrigger>\n      <Repetition>\n        <Interval>PT1M</Interval>\n        <StopAtDurationEnd>false</StopAtDurationEnd>\n      </Repetition>\n      <StartBoundary>${esc(startBoundary)}</StartBoundary>\n      <Enabled>true</Enabled>\n    </TimeTrigger>`;
@@ -866,7 +892,7 @@ ${triggerXml}
     <ExecutionTimeLimit>PT1H</ExecutionTimeLimit>
     <Enabled>true</Enabled>
   </Settings>
-  <Actions Context="Author">
+  <Actions>
     <Exec>
       <Command>${esc(nodePath)}</Command>
       <Arguments>${esc(argsStr)}</Arguments>
