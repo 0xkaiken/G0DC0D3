@@ -71,3 +71,19 @@ test('live folder scope is described accurately and every advertised tool has an
   }
   for (const tool of TOOLS) assert.notEqual(toolRiskClass(tool.name), 'unknown', tool.name);
 });
+
+test('legacy browser compaction reserves room for newly added omission metadata', () => {
+  const result = { ok: true, url: 'https://fixture.invalid/', title: 'T'.repeat(307), text: 'Fixture', actionDispatched: true,
+    elements: Array.from({ length: 20 }, (_, i) => ({ ref: `e-${i}`, text: 'Fixture control '.repeat(8),
+      tag: 'button', role: 'button', options: Array(8).fill('o'.repeat(50)), rect: { x: 0, y: i * 40, w: 120, h: 30 } })) };
+  const compact = compactToolResultObject('browser.act', result);
+  assert.equal(typeof compact, 'object', 'omission metadata must not push the result back into an opaque fallback');
+  assert.ok(JSON.stringify(compact).length <= 12288);
+  assert.equal(compact.actionDispatched, true);
+  assert.equal(compact.elementCount, 20);
+  assert.equal(compact.elementsTruncated, true);
+  assert.ok(compact.elements.length > 0 && compact.elements.length < 20);
+  assert.equal(compact.elements[0].ref, 'e-0');
+  assert.equal(result.elements.length, 20);
+  assert.equal(result.elementCount, undefined);
+});

@@ -321,7 +321,8 @@ export function compactToolResultObject(toolName, result) {
   if (toolName?.startsWith('browser.') && Array.isArray(clone.elements)) {
     // Keep refs and outcome metadata structured even when individual controls
     // have long labels/options. Account for the actual serialized budget.
-    let used = JSON.stringify({ ...clone, elements: [] }).length;
+    const elementCount = Math.max(clone.elementCount || 0, clone.elements.length);
+    let used = JSON.stringify({ ...clone, elements: [], elementCount, elementsTruncated: true }).length;
     const bounded = [];
     for (const element of clone.elements) {
       const cost = JSON.stringify(element).length + (bounded.length ? 1 : 0);
@@ -329,7 +330,7 @@ export function compactToolResultObject(toolName, result) {
       bounded.push(element); used += cost;
     }
     if (bounded.length < clone.elements.length) {
-      clone.elementCount = Math.max(clone.elementCount || 0, clone.elements.length);
+      clone.elementCount = elementCount;
       clone.elementsTruncated = true;
       clone.elements = bounded;
     }

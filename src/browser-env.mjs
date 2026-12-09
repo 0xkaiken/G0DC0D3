@@ -12,6 +12,7 @@ import {
 import { DEFAULT_PRIVACY_SETTINGS, checkTargetScope } from './privacy.mjs';
 import { isPrivateIp } from './network-addresses.mjs';
 import { createExecutionProxy } from './execution-network.mjs';
+import { discoverBrowserPageTarget } from './browser-startup.mjs';
 
 const fault = (code, message) => Object.assign(new Error(message), { code });
 
@@ -418,6 +419,7 @@ class CdpSession {
       proxyPort: this.networkProxy.port,
     });
     registerBrowserExitReaper();
+    const launchDeadline = Date.now() + 25000;
     const proc = spawn(this.binaryPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
     this.proc = proc;
     if (proc.pid) {
@@ -453,12 +455,9 @@ class CdpSession {
     this.debugPort = debugPort;
 
     // Discover page target WebSocket on loopback DevTools server
-    const targetsRes = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(5000) });
-    if (this.closed) throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
-    if (!targetsRes.ok) throw fault('BROWSER_LAUNCH_FAILED', `DevTools target list returned HTTP ${targetsRes.status}.`);
-    const targets = await targetsRes.json();
-    const pageTarget = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl) || targets.find(t => t.webSocketDebuggerUrl);
-    if (!pageTarget?.webSocketDebuggerUrl) throw fault('BROWSER_LAUNCH_FAILED', 'No debuggable browser page target found.');
+    const pageTarget = await discoverBrowserPageTarget(debugPort, {
+      deadline: launchDeadline, isClosed: () => this.closed || proc.exitCode !== null || proc.signalCode !== null,
+    });
     this.mainTargetId = pageTarget.id || null;
 
     await new Promise((resolve, reject) => {
