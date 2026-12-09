@@ -16,7 +16,7 @@ namespace G0DM0D3;
 
 /// <summary>
 /// Native Windows desktop host for G0DM0D3 (.NET 8 + WebView2 + Win32 JobObject + DPAPI Vault):
-/// - Supports `--provider-keychain &lt;read|write|delete&gt; &lt;account&gt;` via Win32 DPAPI (CryptProtectData).
+/// - The Node runtime uses the shared native DPAPI helper for credential storage.
 /// - Launches bundled or system Node.js 22.13+ on an ephemeral 127.0.0.1 loopback port bound to a
 ///   Win32 JobObject with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
 /// - Hosts the UI in WebView2 locked strictly to the local loopback origin, exposing native Windows
@@ -25,15 +25,10 @@ namespace G0DM0D3;
 /// </summary>
 internal static class Program
 {
-    private static readonly Regex ValidAccountRe = new(@"^[0-9a-f]{64}\.[a-z0-9_-]{1,64}$", RegexOptions.Compiled);
-
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Length >= 3 && args[0] == "--provider-keychain")
-        {
-            return RunDpapiKeychain(args[1], args[2]);
-        }
+        if (args.Length > 0 && args[0] == "--provider-keychain") return 2;
         if (args.Length >= 1 && (args[0] == "--version" || args[0] == "-v"))
         {
             Console.WriteLine("G0DM0D3-windows-webview2 0.3.7");
@@ -61,218 +56,7 @@ internal static class Program
             "G0DM0D3");
     }
 
-    private static bool IsReparsePoint(string path)
-    {
-        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
-        catch { return false; }
-    }
 
-    private static void HardenOwnerOnlyDirectory(string dirPath)
-    {
-        try
-        {
-            var me = WindowsIdentity.GetCurrent().User;
-            if (me is null) return;
-            var sys = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-            var di = new DirectoryInfo(dirPath);
-            var ds = di.GetAccessControl();
-            ds.SetAccessRuleProtection(true, false);
-            foreach (FileSystemAccessRule r in ds.GetAccessRules(true, false, typeof(SecurityIdentifier)))
-            {
-                ds.RemoveAccessRuleSpecific(r);
-            }
-            ds.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-            ds.AddAccessRule(new FileSystemAccessRule(sys, FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-            di.SetAccessControl(ds);
-        }
-        catch { }
-    }
-
-    private static void HardenOwnerOnlyFile(string filePath)
-    {
-        try
-        {
-            var me = WindowsIdentity.GetCurrent().User;
-            if (me is null) return;
-            var sys = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-            var fi = new FileInfo(filePath);
-            var fs = fi.GetAccessControl();
-            fs.SetAccessRuleProtection(true, false);
-            foreach (FileSystemAccessRule r in fs.GetAccessRules(true, false, typeof(SecurityIdentifier)))
-            {
-                fs.RemoveAccessRuleSpecific(r);
-            }
-            fs.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.FullControl, AccessControlType.Allow));
-            fs.AddAccessRule(new FileSystemAccessRule(sys, FileSystemRights.FullControl, AccessControlType.Allow));
-            fi.SetAccessControl(fs);
-        }
-        catch { }
-    }
-
-    private static int RunDpapiKeychain(string operation, string account)
-    {
-        try
-        {
-            if (!ValidAccountRe.IsMatch(account)) return 2;
-            var vaultDir = Path.Combine(ResolveDataDir(), ".vault");
-            if (Directory.Exists(vaultDir) && IsReparsePoint(vaultDir)) return 1;
-            Directory.CreateDirectory(vaultDir);
-            HardenOwnerOnlyDirectory(vaultDir);
-
-            var recordPath = Path.Combine(vaultDir, account + ".dpapi");
-            if (File.Exists(recordPath) && IsReparsePoint(recordPath)) return 1;
-            var entropy = Encoding.UTF8.GetBytes("local.g0dc0d3.dpapi.v1:" + account);
-
-            if (operation == "read")
-            {
-                if (!File.Exists(recordPath)) return 0;
-                var encrypted = File.ReadAllBytes(recordPath);
-                if (encrypted.Length == 0 || encrypted.Length > 65536) return 1;
-                var plain = DpapiUnprotect(encrypted, entropy);
-                if (plain is null || plain.Length > 16384) return 1;
-                using var stdout = Console.OpenStandardOutput();
-                stdout.Write(plain, 0, plain.Length);
-                stdout.Flush();
-                return 0;
-            }
-            if (operation == "write")
-            {
-                using var ms = new MemoryStream();
-                using (var stdin = Console.OpenStandardInput())
-                {
-                    var buf = new byte[4096];
-                    int n;
-                    while ((n = stdin.Read(buf, 0, buf.Length)) > 0)
-                    {
-                        ms.Write(buf, 0, n);
-                        if (ms.Length > 16384) return 2;
-                    }
-                }
-                var plain = ms.ToArray();
-                if (plain.Length == 0 || plain.Length > 16384) return 2;
-                var encrypted = DpapiProtect(plain, entropy);
-                if (encrypted is null) return 1;
-                var tmpPath = Path.Combine(vaultDir, ".tmp-" + Guid.NewGuid().ToString("N"));
-                try
-                {
-                    using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                    {
-                        fs.Write(encrypted, 0, encrypted.Length);
-                        fs.Flush(true);
-                    }
-                    HardenOwnerOnlyFile(tmpPath);
-                    if (File.Exists(recordPath))
-                    {
-                        if (IsReparsePoint(recordPath)) return 1;
-                        File.Replace(tmpPath, recordPath, null, true);
-                    }
-                    else
-                    {
-                        File.Move(tmpPath, recordPath);
-                    }
-                    return 0;
-                }
-                finally
-                {
-                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
-                }
-            }
-            if (operation == "delete")
-            {
-                if (File.Exists(recordPath))
-                {
-                    if (IsReparsePoint(recordPath)) return 1;
-                    File.Delete(recordPath);
-                }
-                return 0;
-            }
-            return 2;
-        }
-        catch
-        {
-            return 1;
-        }
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct DATA_BLOB
-    {
-        public int cbData;
-        public IntPtr pbData;
-    }
-
-    [DllImport("crypt32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CryptProtectData(
-        ref DATA_BLOB pDataIn, string? szDataDescr, ref DATA_BLOB pOptionalEntropy,
-        IntPtr pvReserved, IntPtr pPromptStruct, uint dwFlags, out DATA_BLOB pDataOut);
-
-    [DllImport("crypt32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CryptUnprotectData(
-        ref DATA_BLOB pDataIn, IntPtr ppszDataDescr, ref DATA_BLOB pOptionalEntropy,
-        IntPtr pvReserved, IntPtr pPromptStruct, uint dwFlags, out DATA_BLOB pDataOut);
-
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr LocalFree(IntPtr hMem);
-
-    private static byte[]? DpapiProtect(byte[] plain, byte[] entropy)
-    {
-        var inBlob = new DATA_BLOB();
-        var entBlob = new DATA_BLOB();
-        var outBlob = new DATA_BLOB();
-        try
-        {
-            inBlob.cbData = plain.Length;
-            inBlob.pbData = Marshal.AllocHGlobal(plain.Length);
-            Marshal.Copy(plain, 0, inBlob.pbData, plain.Length);
-
-            entBlob.cbData = entropy.Length;
-            entBlob.pbData = Marshal.AllocHGlobal(entropy.Length);
-            Marshal.Copy(entropy, 0, entBlob.pbData, entropy.Length);
-
-            if (!CryptProtectData(ref inBlob, null, ref entBlob, IntPtr.Zero, IntPtr.Zero, 0x01 /* CRYPTPROTECT_UI_FORBIDDEN */, out outBlob))
-                return null;
-            var result = new byte[outBlob.cbData];
-            Marshal.Copy(outBlob.pbData, result, 0, outBlob.cbData);
-            return result;
-        }
-        finally
-        {
-            if (inBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(inBlob.pbData);
-            if (entBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(entBlob.pbData);
-            if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
-        }
-    }
-
-    private static byte[]? DpapiUnprotect(byte[] cipher, byte[] entropy)
-    {
-        var inBlob = new DATA_BLOB();
-        var entBlob = new DATA_BLOB();
-        var outBlob = new DATA_BLOB();
-        try
-        {
-            inBlob.cbData = cipher.Length;
-            inBlob.pbData = Marshal.AllocHGlobal(cipher.Length);
-            Marshal.Copy(cipher, 0, inBlob.pbData, cipher.Length);
-
-            entBlob.cbData = entropy.Length;
-            entBlob.pbData = Marshal.AllocHGlobal(entropy.Length);
-            Marshal.Copy(entropy, 0, entBlob.pbData, entropy.Length);
-
-            if (!CryptUnprotectData(ref inBlob, IntPtr.Zero, ref entBlob, IntPtr.Zero, IntPtr.Zero, 0x01 /* CRYPTPROTECT_UI_FORBIDDEN */, out outBlob))
-                return null;
-            var result = new byte[outBlob.cbData];
-            Marshal.Copy(outBlob.pbData, result, 0, outBlob.cbData);
-            return result;
-        }
-        finally
-        {
-            if (inBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(inBlob.pbData);
-            if (entBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(entBlob.pbData);
-            if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
-        }
-    }
 }
 
 internal sealed class MainForm : Form
@@ -478,14 +262,8 @@ internal sealed class MainForm : Form
                 throw new FileNotFoundException("Could not find G0DM0D3 runtime entry src\\server.mjs.", entry);
             }
             var nodeExe = ResolveNodeExecutable(runtimeDir);
-            var selfExe = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName ?? "";
-
             var argsBuilder = new StringBuilder();
             argsBuilder.Append('"').Append(entry).Append("\" --exit-on-stdin-eof");
-            if (!string.IsNullOrWhiteSpace(selfExe) && File.Exists(selfExe))
-            {
-                argsBuilder.Append(" --native-keychain \"").Append(selfExe).Append('"');
-            }
 
             var psi = new ProcessStartInfo
             {

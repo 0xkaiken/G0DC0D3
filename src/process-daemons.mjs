@@ -241,7 +241,7 @@ export class ProcessDaemonPool {
           stdinMode: 'cancel-on-eof',
         });
         winManifestPath = path.join(scratch, 'daemon-manifest.json');
-        await fs.writeFile(winManifestPath, JSON.stringify(manifest), 'utf8');
+        await fs.writeFile(winManifestPath, JSON.stringify({ ...manifest, reportDaemonReady: true }), 'utf8');
         winSpawnHelper = helper;
       } else {
         const profile = sandboxProfile({
@@ -381,6 +381,7 @@ export class ProcessDaemonPool {
     map.set(processId, record);
 
     const boundedWait = Math.max(150, Math.min(5000, Number.isFinite(waitMs) ? Number(waitMs) : 1500));
+    const startedWaiting = Date.now();
     let abortedDuringWait = false;
     await new Promise(resolve => {
       const done = () => {
@@ -401,6 +402,37 @@ export class ProcessDaemonPool {
       throw fault('EXECUTION_CANCELLED', 'Background process cancelled during startup.');
     }
 
+    if (process.platform === 'win32') {
+      const deadline = startedWaiting + Math.max(boundedWait, 10000);
+      let helperReady = false;
+      while (record.running && !signal?.aborted && Date.now() < deadline) {
+        helperReady = await fs.access(path.join(scratch, 'daemon-ready.flag')).then(() => true, () => false);
+        if (helperReady) break;
+        await new Promise(resolve => setTimeout(resolve, 45));
+      }
+      if (signal?.aborted) {
+        await this.stop(taskId, { processId }).catch(() => {});
+        throw fault('EXECUTION_CANCELLED', 'Background process cancelled during startup.');
+      }
+      if (!helperReady) {
+        if (record.running) await this.stop(taskId, { processId }).catch(() => {});
+        return { ok: false, code: 'PROCESS_START_FAILED', message: 'Windows sandbox startup did not reach readiness.',
+          processId, running: false, exitCode: record.exitCode, stderr: record.stderr.slice(-4000) };
+      }
+    }
+
+    if (!record.running && record.exitCode !== 0) {
+      return {
+        ok: false,
+        code: 'PROCESS_START_FAILED',
+        message: 'Background process exited during startup. Check the startup log.',
+        processId,
+        running: false,
+        exitCode: record.exitCode,
+        stdout: record.stdout.slice(-4000),
+        stderr: record.stderr.slice(-4000),
+      };
+    }
     return {
       ok: true,
       processId,

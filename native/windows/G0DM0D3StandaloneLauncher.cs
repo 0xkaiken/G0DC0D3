@@ -1,7 +1,7 @@
 // G0DM0D3 Zero-SDK Native Windows Desktop Launcher (C# 5 / .NET Framework 4.x stock csc.exe)
 // Built automatically when .NET 8 SDK is not installed so `npm run desktop:build:win` produces
 // a real native Windows GUI executable (G0DM0D3.exe) on any stock Windows 10/11 machine:
-//  - Handles `--provider-keychain <read|write|delete> <account>` via Windows DPAPI (ProtectedData).
+//  - The runtime uses the shared native DPAPI helper.
 //  - Spawns Node.js 22.13+ bound to a Win32 JobObject (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).
 //  - Opens the authenticated loopback session in a dedicated native Edge/Chrome --app window
 //    with a Windows system tray NotifyIcon for lifecycle control.
@@ -24,7 +24,6 @@ namespace G0DM0D3Standalone
 {
     internal static class Program
     {
-        private static readonly Regex ValidAccountRe = new Regex(@"^[0-9a-f]{64}\.[a-z0-9_-]{1,64}$", RegexOptions.Compiled);
         private static readonly Regex AccessUrlRe = new Regex(@"^http://127\.0\.0\.1:\d+/#session=[0-9a-f]{64}$", RegexOptions.Compiled);
 
         [StructLayout(LayoutKind.Sequential)]
@@ -77,10 +76,7 @@ namespace G0DM0D3Standalone
         [STAThread]
         private static int Main(string[] args)
         {
-            if (args.Length >= 3 && args[0] == "--provider-keychain")
-            {
-                return RunDpapiKeychain(args[1], args[2]);
-            }
+            if (args.Length > 0 && args[0] == "--provider-keychain") return 2;
             if (args.Length >= 1 && (args[0] == "--check" || args[0] == "--version"))
             {
                 string runtimeDir = ResolveRuntimeDir();
@@ -192,134 +188,6 @@ namespace G0DM0D3Standalone
             return job;
         }
 
-        private static bool IsReparsePoint(string path)
-        {
-            try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
-            catch { return false; }
-        }
-
-        private static void HardenOwnerOnlyDirectory(string dirPath)
-        {
-            try
-            {
-                var me = WindowsIdentity.GetCurrent().User;
-                var sys = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-                var ds = Directory.GetAccessControl(dirPath);
-                ds.SetAccessRuleProtection(true, false);
-                foreach (FileSystemAccessRule r in ds.GetAccessRules(true, false, typeof(SecurityIdentifier)))
-                    ds.RemoveAccessRuleSpecific(r);
-                ds.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                ds.AddAccessRule(new FileSystemAccessRule(sys, FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                Directory.SetAccessControl(dirPath, ds);
-            }
-            catch { }
-        }
-
-        private static void HardenOwnerOnlyFile(string filePath)
-        {
-            try
-            {
-                var me = WindowsIdentity.GetCurrent().User;
-                var sys = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-                var fs = File.GetAccessControl(filePath);
-                fs.SetAccessRuleProtection(true, false);
-                foreach (FileSystemAccessRule r in fs.GetAccessRules(true, false, typeof(SecurityIdentifier)))
-                    fs.RemoveAccessRuleSpecific(r);
-                fs.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.FullControl, AccessControlType.Allow));
-                fs.AddAccessRule(new FileSystemAccessRule(sys, FileSystemRights.FullControl, AccessControlType.Allow));
-                File.SetAccessControl(filePath, fs);
-            }
-            catch { }
-        }
-
-        private static int RunDpapiKeychain(string operation, string account)
-        {
-            try
-            {
-                if (!ValidAccountRe.IsMatch(account)) return 2;
-                string vaultDir = Path.Combine(ResolveDataDir(), ".vault");
-                if (Directory.Exists(vaultDir) && IsReparsePoint(vaultDir)) return 1;
-                if (!Directory.Exists(vaultDir)) Directory.CreateDirectory(vaultDir);
-                HardenOwnerOnlyDirectory(vaultDir);
-
-                string recordPath = Path.Combine(vaultDir, account + ".dpapi");
-                if (File.Exists(recordPath) && IsReparsePoint(recordPath)) return 1;
-                byte[] entropy = Encoding.UTF8.GetBytes("local.g0dc0d3.dpapi.v1:" + account);
-
-                if (operation == "read")
-                {
-                    if (!File.Exists(recordPath)) return 0;
-                    byte[] encrypted = File.ReadAllBytes(recordPath);
-                    if (encrypted.Length == 0 || encrypted.Length > 65536) return 1;
-                    byte[] plain = ProtectedData.Unprotect(encrypted, entropy, DataProtectionScope.CurrentUser);
-                    if (plain.Length > 16384) return 1;
-                    using (var stdout = Console.OpenStandardOutput())
-                    {
-                        stdout.Write(plain, 0, plain.Length);
-                        stdout.Flush();
-                    }
-                    return 0;
-                }
-                if (operation == "write")
-                {
-                    var ms = new MemoryStream();
-                    using (var stdin = Console.OpenStandardInput())
-                    {
-                        byte[] buf = new byte[4096];
-                        int n;
-                        while ((n = stdin.Read(buf, 0, buf.Length)) > 0)
-                        {
-                            ms.Write(buf, 0, n);
-                            if (ms.Length > 16384) return 2;
-                        }
-                    }
-                    byte[] plain = ms.ToArray();
-                    if (plain.Length == 0 || plain.Length > 16384) return 2;
-                    byte[] encrypted = ProtectedData.Protect(plain, entropy, DataProtectionScope.CurrentUser);
-                    string tmpPath = Path.Combine(vaultDir, ".tmp-" + Guid.NewGuid().ToString("N"));
-                    try
-                    {
-                        using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                        {
-                            fs.Write(encrypted, 0, encrypted.Length);
-                            fs.Flush(true);
-                        }
-                        HardenOwnerOnlyFile(tmpPath);
-                        if (File.Exists(recordPath))
-                        {
-                            if (IsReparsePoint(recordPath)) return 1;
-                            File.Replace(tmpPath, recordPath, null, true);
-                        }
-                        else
-                        {
-                            File.Move(tmpPath, recordPath);
-                        }
-                        return 0;
-                    }
-                    finally
-                    {
-                        try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
-                    }
-                }
-                if (operation == "delete")
-                {
-                    if (File.Exists(recordPath))
-                    {
-                        if (IsReparsePoint(recordPath)) return 1;
-                        File.Delete(recordPath);
-                    }
-                    return 0;
-                }
-                return 2;
-            }
-            catch
-            {
-                return 1;
-            }
-        }
-
         private sealed class LauncherContext : ApplicationContext
         {
             private readonly NotifyIcon _tray = new NotifyIcon();
@@ -344,7 +212,6 @@ namespace G0DM0D3Standalone
                     return false;
                 }
                 string nodeExe = ResolveNodeExe(runtimeDir);
-                string selfExe = Process.GetCurrentProcess().MainModule.FileName;
 
                 int port;
                 string envPort = Environment.GetEnvironmentVariable("G0D_PORT");
@@ -357,7 +224,7 @@ namespace G0DM0D3Standalone
                 var psi = new ProcessStartInfo
                 {
                     FileName = nodeExe,
-                    Arguments = "\"" + entry + "\" --exit-on-stdin-eof --native-keychain \"" + selfExe + "\"",
+                    Arguments = "\"" + entry + "\" --exit-on-stdin-eof",
                     WorkingDirectory = runtimeDir,
                     UseShellExecute = false,
                     CreateNoWindow = true,

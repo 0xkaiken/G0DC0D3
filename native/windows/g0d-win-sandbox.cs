@@ -162,6 +162,9 @@ namespace G0DWinSandbox
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
+
         [StructLayout(LayoutKind.Sequential)]
         private struct SECURITY_ATTRIBUTES
         {
@@ -926,9 +929,13 @@ namespace G0DWinSandbox
             bool network = ReadBool(spec, "network", false);
             bool allowLoopback = ReadBool(spec, "allowLoopback", false);
             bool allowChildProcesses = ReadBool(spec, "allowChildProcesses", true);
+            bool reportDaemonReady = ReadBool(spec, "reportDaemonReady", false);
             int memoryLimitMb = ReadInt(spec, "memoryLimitMb", 0);
             int timeoutMs = ReadInt(spec, "timeoutMs", 0);
             int supervisorPid = ReadInt(spec, "supervisorPid", 0);
+            long supervisorIssuedAt, supervisorStartedAt;
+            if (!long.TryParse(ReadString(spec, "supervisorIssuedAt", ""), out supervisorIssuedAt) ||
+                !long.TryParse(ReadString(spec, "supervisorStartedAt", ""), out supervisorStartedAt)) return 126;
             string stdinMode = ReadString(spec, "stdinMode", "ignore");
             string cancelEventName = ReadString(spec, "cancelEvent", null);
 
@@ -985,9 +992,20 @@ namespace G0DWinSandbox
 
             try
             {
-                if (supervisorPid <= 0 || (supervisor = OpenProcess(SYNCHRONIZE, false, supervisorPid)) == IntPtr.Zero)
+                if (supervisorPid <= 0 || (supervisor = OpenProcess(SYNCHRONIZE | 0x1000 /* QUERY_LIMITED_INFORMATION */, false, supervisorPid)) == IntPtr.Zero)
                 {
                     Console.Error.WriteLine("Windows sandbox supervisor is unavailable.");
+                    return 126;
+                }
+                long created, exited, kernel, user;
+                if (!GetProcessTimes(supervisor, out created, out exited, out kernel, out user)) return 126;
+                var epochTicks = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).Ticks;
+                long supervisorCreation = (DateTime.FromFileTimeUtc(created).Ticks - epochTicks) / TimeSpan.TicksPerMillisecond;
+                // Runtime uptime is a coarse lower bound; a newly reused PID
+                // cannot have a creation time newer than the manifest itself.
+                if (supervisorCreation < supervisorStartedAt - 5000 || supervisorCreation > supervisorIssuedAt)
+                {
+                    Console.Error.WriteLine("Windows sandbox supervisor identity changed.");
                     return 126;
                 }
                 IntPtr sidStrPtr;
@@ -1031,9 +1049,12 @@ namespace G0DWinSandbox
                 }
                 foreach (string f in roFiles)
                 {
-                    // Grant the run-specific SID explicitly.
-                    if (AddAclRule(f, false, acSid, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize))
-                        grantedFiles.Add(f);
+                    // Credentialed dispatch requires effective executable access;
+                    // never proceed with a silently failed grant.
+                    if (HasRestrictedAppPackagesRx(f)) continue;
+                    if (!AddAclRule(f, false, acSid, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize))
+                        throw new IOException("Required Windows sandbox file read grant failed.");
+                    grantedFiles.Add(f);
                 }
 
                 // 3. Apply Protected DACL overrides on .git / .g0dc0d3 (deny all) and .claude / .opencode (read-only)
@@ -1100,7 +1121,7 @@ namespace G0DWinSandbox
                 SetHandleInformation(hErrR, HANDLE_FLAG_INHERIT, 0);
 
                 IntPtr childStdinHandle;
-                if (stdinMode == "pipe")
+                if (stdinMode == "pipe" || stdinMode == "pipe-cancel-on-eof")
                 {
                     if (!CreatePipe(out hInR, out hInW, ref sa, 0))
                     {
@@ -1262,7 +1283,7 @@ namespace G0DWinSandbox
                 tErr.Start();
 
                 Thread tIn = null;
-                if (stdinMode == "pipe" && hInW != IntPtr.Zero)
+                if ((stdinMode == "pipe" || stdinMode == "pipe-cancel-on-eof") && hInW != IntPtr.Zero)
                 {
                     tIn = new Thread(() =>
                     {
@@ -1281,6 +1302,7 @@ namespace G0DWinSandbox
                         finally
                         {
                             if (hInW != IntPtr.Zero) { CloseHandle(hInW); hInW = IntPtr.Zero; }
+                            if (stdinMode == "pipe-cancel-on-eof") Interlocked.Exchange(ref cancelledFlag, 1);
                         }
                     }) { IsBackground = true };
                     tIn.Start();
@@ -1313,8 +1335,21 @@ namespace G0DWinSandbox
                     CloseHandle(pi.hProcess);
                     return 137;
                 }
-                ResumeThread(pi.hThread);
+                if (ResumeThread(pi.hThread) == uint.MaxValue)
+                {
+                    TerminateJobObject(hJob, 126);
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                    return 126;
+                }
                 CloseHandle(pi.hThread);
+                if (reportDaemonReady)
+                {
+                    // Only the host helper can create this marker; the child
+                    // gets its home/temp subdirectories, not the manifest parent.
+                    string marker = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(manifestPath)), "daemon-ready.flag");
+                    using (new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.Read)) { }
+                }
 
                 // Wait for child exit, timeout, or cancelEvent.
                 var sw = Stopwatch.StartNew();
@@ -1323,7 +1358,8 @@ namespace G0DWinSandbox
                 {
                     uint w = WaitForSingleObject(pi.hProcess, 50);
                     if (w == WAIT_OBJECT_0) break;
-                    if (WaitForSingleObject(supervisor, 0) != WAIT_TIMEOUT || (cancelEvent != null && cancelEvent.WaitOne(0)))
+                    if (WaitForSingleObject(supervisor, 0) != WAIT_TIMEOUT || (cancelEvent != null && cancelEvent.WaitOne(0)) ||
+                        (stdinMode == "pipe-cancel-on-eof" && Volatile.Read(ref cancelledFlag) != 0))
                     {
                         Interlocked.Exchange(ref cancelledFlag, 1);
                         TerminateJobObject(hJob, 137);
@@ -1395,17 +1431,26 @@ namespace G0DWinSandbox
                                 foreach (string d in grantedDirs) RemoveAclRule(d, true, acSid);
                                 foreach (string f in grantedFiles) RemoveAclRule(f, false, acSid);
                                 foreach (var st in protectedStates) RemoveAclRule(st.Path, st.IsDir, acSid);
+                                foreach (string placeholder in createdPlaceholders)
+                                {
+                                    if (!Directory.Exists(placeholder) || IsReparsePoint(placeholder)) continue;
+                                    var permissions = Directory.GetAccessControl(placeholder);
+                                    bool inUse = false;
+                                    foreach (FileSystemAccessRule rule in permissions.GetAccessRules(true, false, typeof(SecurityIdentifier)))
+                                    {
+                                        string sid = rule.IdentityReference.Value;
+                                        if (sid.StartsWith("S-1-15-2-", StringComparison.Ordinal) && rule.AccessControlType == AccessControlType.Deny)
+                                        { inUse = true; break; }
+                                    }
+                                    if (!inUse && Directory.GetFileSystemEntries(placeholder).Length == 0)
+                                        Directory.Delete(placeholder, false);
+                                }
                             }
                             finally { aclLock.ReleaseMutex(); }
                         }
                     }
                 }
                 catch { }
-
-                foreach (string ph in createdPlaceholders)
-                {
-                    try { if (Directory.Exists(ph)) Directory.Delete(ph, false); } catch { }
-                }
 
                 FreeSid(acSidPtr);
                 DeleteAppContainerProfile(profileName);

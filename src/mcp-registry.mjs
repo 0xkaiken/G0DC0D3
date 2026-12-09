@@ -340,7 +340,7 @@ export function resolveMcpSpawnCommand(command, args, localOnly, opts = {}) {
       },
       network: false,
       allowLoopback: false,
-      stdinMode: 'pipe',
+      stdinMode: 'pipe-cancel-on-eof',
     });
     writeFileSync(manifestPath, JSON.stringify(manifest), 'utf8');
     return { ok: true, command: helper, args: ['--run-sandbox', manifestPath], cleanupDir: scratchDir };
