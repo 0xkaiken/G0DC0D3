@@ -166,7 +166,11 @@ test('Chromium: clickable single/multi choices, custom input, refresh, keyboard,
     assert.equal(await evaluate(`document.querySelectorAll('${db} input:checked').length`), 0);
     await act({ action: 'click', selector: `${db} input[type=radio]` });
     assert.equal(await evaluate(`document.querySelector('${db} .question-other-input').value === ''`), true);
+    // CDP clicks on styled radio labels may not place native focus on the
+    // radio on all Chromium hosts. Focus the current option before testing navigation.
+    await evaluate(`(() => { document.querySelector('${db} input:checked').focus(); return true; })()`);
     await act({ action: 'press', key: 'ArrowRight' });
+    await until(() => evaluate(`document.querySelector('${db} input:checked')?.value === 'PostgreSQL'`));
     assert.equal(await evaluate(`document.querySelector('${db} input:checked').value === 'PostgreSQL'`), true);
     await act({ action: 'click', selector: `${checks} input[value="Unit tests"]` });
     await act({ action: 'click', selector: `${checks} input[value="Browser smoke"]` });

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { waitForBrowserState } from './helpers/browser-state.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -223,9 +224,11 @@ test('End-to-end Ultra-Plinian Auto-Forge HTTP API, Arena Judge rubric propagati
 
     // 4. Verify UI selector in Settings -> Models -> Routing & Arena
     await pool.open('mc-ui', { url: root + '/', viewport: { width: 1280, height: 820 }, waitMs: 900 }, { privacy: { localOnly: false } });
+    await waitForBrowserState(pool, 'mc-ui', "typeof window.openSettingsDialog === 'function' || typeof window.refresh === 'function'", 'app scripts ready');
     const dlgs = JSON.parse((await pool.evaluate('mc-ui', { expression: `[...document.querySelectorAll('dialog[open]')].map(d => d.id)` })).result);
     if (dlgs.length) await pool.act('mc-ui', { action: 'press', key: 'Escape', waitMs: 180 }, { privacy: { localOnly: false } });
     await pool.act('mc-ui', { action: 'click', selector: '#settings-open', waitMs: 700 }, { privacy: { localOnly: false } });
+    await waitForBrowserState(pool, 'mc-ui', "Boolean(document.querySelector('#settings-tab-autonomy')?.getClientRects().length)", 'Settings Autonomy tab visible');
     await pool.act('mc-ui', { action: 'click', selector: '#settings-tab-autonomy', waitMs: 400 }, { privacy: { localOnly: false } });
     const uiCheck = JSON.parse((await pool.evaluate('mc-ui', {
       expression: `(() => ({

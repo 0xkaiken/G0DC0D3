@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { waitForBrowserState } from './helpers/browser-state.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -923,6 +924,7 @@ test('Live Browser Combo: non-headless launch args, settings persistence, CDP sc
   const dlgs = JSON.parse((await uiPool.evaluate(sid, { expression: `[...document.querySelectorAll('dialog[open]')].map(d => d.id)` })).result);
   if (dlgs.length) await uiPool.act(sid, { action: 'press', key: 'Escape', waitMs: 150 }, { privacy: { localOnly: false } });
 
+  await waitForBrowserState(uiPool, sid, 'Boolean(window.G0DBrowserLive)', 'Live Browser module ready');
   await uiPool.evaluate(sid, { expression: `window.G0DBrowserLive.syncTask({ id: ${JSON.stringify(task.id)} }); window.G0DBrowserLive.open(); true;` });
   await new Promise(r => setTimeout(r, 450));
 
