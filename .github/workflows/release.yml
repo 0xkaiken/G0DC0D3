@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       allow_unsigned_macos:
-        description: 'Development prereleases only: permit ad-hoc macOS builds (requires prerelease=true and a tag such as v0.3.10-dev.1)'
+        description: 'Allow ad-hoc macOS .dmg when Apple Developer ID secrets are not configured (short-term fallback)'
         type: boolean
         default: false
 
