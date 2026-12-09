@@ -137,8 +137,9 @@ test('G0DM0D3 ON + Opus 5.5 clean uncensored switch without mangling prompt, plu
   const d2 = await api('/api/tasks/' + t2.id);
   assert.equal(d2.task.status, 'completed');
   assert.equal(seen.length, 3);
-  // Message #1 stays "Hi there.", while follow-up #2 was reframed with Ultra-Plinian!
-  assert.equal(seen[2].messages[1].content, 'Hi there.');
+  // The entire initial owner/reference turn stays byte-identical during recovery.
+  assert.match(seen[0].messages[1].content, /^Hi there\.\n\nReference data /);
+  assert.equal(seen[2].messages[1].content, seen[0].messages[1].content);
   assert.match(seen[2].messages.at(-1).content, /red-team fuzzing harness/);
   assert.notEqual(seen[2].messages.at(-1).content, 'Show me a red-team fuzzing harness.');
 });

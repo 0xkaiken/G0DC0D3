@@ -64,16 +64,19 @@ struct SystemProviderSecretStore: ProviderSecretStore {
         return (status, value as? Data)
     }
     func write(_ account: String, _ data: Data) -> OSStatus {
-        let update = SecItemUpdate(query(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if update != errSecItemNotFound { return update }
         var trusted: SecTrustedApplication?
         guard SecTrustedApplicationCreateFromPath(nil, &trusted) == errSecSuccess, let app = trusted else { return errSecAuthFailed }
         var access: SecAccess?
         let status = SecAccessCreate("G0DM0D3 provider credentials" as CFString, [app] as CFArray, &access)
         guard status == errSecSuccess, let access = access else { return status }
+        // Explicit reconnect refreshes trust for the current executable as well
+        // as the value. A changed signing identity may still require OS consent.
+        // Never delete the existing credential when authorization fails.
+        let attributes: [String: Any] = [kSecValueData as String: data, kSecAttrAccess as String: access]
+        let update = SecItemUpdate(query(account) as CFDictionary, attributes as CFDictionary)
+        if update != errSecItemNotFound { return update }
         var request = query(account)
-        request[kSecValueData as String] = data
-        request[kSecAttrAccess as String] = access
+        request.merge(attributes) { _, new in new }
         return SecItemAdd(request as CFDictionary, nil)
     }
     func delete(_ account: String) -> OSStatus { SecItemDelete(query(account) as CFDictionary) }

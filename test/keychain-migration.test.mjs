@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const exec = promisify(execFile);
-test('native credential migration preserves secrets on failure and removes legacy records after verified storage', { skip: process.platform !== 'darwin', timeout: 240000 }, async () => {
+test('native reconnect refreshes app trust and credential migration preserves secrets until verified storage', { skip: process.platform !== 'darwin', timeout: 240000 }, async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-keychain-test-'));
   try {
     const app = path.join(root, 'MigrationFixture.app');

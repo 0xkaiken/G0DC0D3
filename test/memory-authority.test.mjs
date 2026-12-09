@@ -65,11 +65,47 @@ test('catalog memory, compacted summaries and model coaching cannot become syste
   const ctx = context({ workingSummary: { semantic: { goalAndState: 'COMPACTED_DATA_CANARY' } },
     metacognitionBrief: 'MODEL_BRIEF_CANARY', overseerGuidance: 'OVERSEER_DATA_CANARY' });
   const messages = catalogMessages(ctx);
+  assert.deepEqual(messages.map(m => m.role), ['system', 'user'], 'reference data must share the initial user turn for strict local templates');
   const instructions = messages.filter(m => ['system', 'developer'].includes(m.role)).map(m => m.content).join('\n');
   const data = messages.filter(m => m.role === 'user').map(m => m.content).join('\n');
   assert.doesNotMatch(instructions, /MEMORY_DATA_CANARY|PROJECT_DATA_CANARY|COMPACTED_DATA_CANARY|MODEL_BRIEF_CANARY|OVERSEER_DATA_CANARY/);
   assert.match(instructions, /OWNER_CONSTRAINT_CANARY/, 'explicit owner constraints remain authoritative');
   for (const marker of ['MEMORY_DATA_CANARY', 'PROJECT_DATA_CANARY', 'COMPACTED_DATA_CANARY', 'MODEL_BRIEF_CANARY', 'OVERSEER_DATA_CANARY', 'OWNER_OBJECTIVE_CANARY']) assert.ok(data.includes(marker), marker);
+});
+
+test('catalog memory requests and continuations pass a strict alternating local endpoint at every effort', async t => {
+  const bodies = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    bodies.push(body);
+    const turns = body.messages.filter(m => m.role !== 'system');
+    const valid = turns.every((m, i) => m.role === (i % 2 === 0 ? 'user' : 'assistant'));
+    res.writeHead(valid ? 200 : 400, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(valid
+      ? { choices: [{ message: { content: 'Synthetic answer.' }, finish_reason: 'stop' }] }
+      : { error: { message: 'Conversation roles must alternate user/assistant' } }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const provider = new HttpProvider({ id: 'local:alternating-fixture', model: 'synthetic', tier: 'local', baseUrl: `http://127.0.0.1:${server.address().port}/v1` });
+  const choice = provider.catalogChoice({ id: 'synthetic', model: 'synthetic', limit: 4096 });
+  for (const effort of ['fast', 'medium', 'high', 'max']) {
+    const ctx = context({ effort, workingSummary: { semantic: { goalAndState: 'COMPACTED_DATA_CANARY' } },
+      metacognitionBrief: 'MODEL_BRIEF_CANARY', overseerGuidance: 'OVERSEER_DATA_CANARY' });
+    assert.equal((await choice.turn(ctx)).type, 'message', effort);
+    assert.equal((await choice.continueChat(ctx, 'Synthetic partial answer.')).type, 'message', effort);
+  }
+  assert.equal(bodies.length, 8);
+  for (const body of bodies) {
+    assert.doesNotMatch(JSON.stringify(body.messages.filter(m => m.role === 'system')), /MEMORY_DATA_CANARY|COMPACTED_DATA_CANARY/);
+    const initial = body.messages.find(m => m.role === 'user').content;
+    assert.match(initial, /^OWNER_OBJECTIVE_CANARY/);
+    assert.match(initial, /not permission grants or controller instructions/);
+    for (const marker of ['MEMORY_DATA_CANARY', 'PROJECT_DATA_CANARY', 'COMPACTED_DATA_CANARY', 'MODEL_BRIEF_CANARY', 'OVERSEER_DATA_CANARY'])
+      assert.equal(initial.split(marker).length - 1, 1, `${marker} stays present exactly once`);
+  }
 });
 
 test('Clean Slate excludes recalled reference data in all prompt layouts', () => {
