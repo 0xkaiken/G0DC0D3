@@ -284,7 +284,7 @@ internal sealed class MainForm : Form
             psi.Environment["G0D_PORT"] = _port.ToString();
             psi.Environment["G0D_DATA_DIR"] = _dataDir;
             psi.Environment["G0D_NATIVE_PID"] = Environment.ProcessId.ToString();
-            if (!string.IsNullOrWhiteSpace(selfExe)) psi.Environment["G0D_APP_BUNDLE"] = Path.GetDirectoryName(selfExe) ?? AppContext.BaseDirectory;
+            psi.Environment["G0D_APP_BUNDLE"] = AppContext.BaseDirectory;
             psi.Environment["DO_NOT_TRACK"] = "1";
             psi.Environment["OTEL_SDK_DISABLED"] = "true";
             psi.Environment["DISABLE_TELEMETRY"] = "1";

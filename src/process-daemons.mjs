@@ -421,7 +421,9 @@ export class ProcessDaemonPool {
       }
     }
 
-    if (!record.running && record.exitCode !== 0) {
+    // Windows reports helper setup failures. Preserve the POSIX API contract:
+    // a command that launched and exited reports its exit code as a result.
+    if (process.platform === 'win32' && !record.running && record.exitCode !== 0) {
       return {
         ok: false,
         code: 'PROCESS_START_FAILED',
