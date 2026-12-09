@@ -68,6 +68,17 @@ test('model picker, larger attachments and preview tabs work in the real UI', { 
     assert.ok(await ev('pickerModels.some(p => p.id.startsWith("venice-catalog:"))'));
     await ev('document.querySelector("#model-picker").close()');
     assert.deepEqual(await ev(`(() => { const previous=pendingProject; try { pendingProject={sourcePath:'/fixture'}; const models=selectableModels(null); const unsupported=models.find(m=>m.model==='choice-139'); return {catalogAliases:models.filter(m=>catalogId(m.id)).length,modelCount:models.length,unsupported:modelEligibilityReason(unsupported,null)}; } finally {pendingProject=previous;} })()`), {catalogAliases:0,modelCount:141,unsupported:'No tool support'});
+    const copiedProjectRoute = await ev(`(() => { const previous=pendingProject, preferred=preferredProvider; try { pendingProject={path:'/fixture',mode:'copy'}; preferredProvider='venice-catalog:choice-001'; return newConversationProviders(); } finally {pendingProject=previous; preferredProvider=preferred;} })()`);
+    assert.ok(copiedProjectRoute.length > 0);
+    assert.ok(copiedProjectRoute.every(id => providers.has(id)), JSON.stringify(copiedProjectRoute));
+    const routeScopes = await ev(`(() => { const previous=pendingProject, preferred=preferredProvider; try { pendingProject={path:'/fixture',mode:'copy'}; preferredProvider='venice:choice-140'; const project=newConversationProviders(); pendingProject=null; preferredProvider='venice-catalog:choice-001'; return {project,chat:newConversationProviders()}; } finally {pendingProject=previous; preferredProvider=preferred;} })()`);
+    assert.equal(routeScopes.project[0], 'venice:choice-140');
+    assert.ok(routeScopes.project.every(id => providers.has(id)));
+    assert.equal(routeScopes.chat[0], 'venice-catalog:choice-001');
+    const copiedWorkspace = path.join(dir, 'copy-route');
+    await fs.mkdir(copiedWorkspace);
+    const copiedTask = await app.runtime.createTask({ objective: 'Verify copied-project model route.', workspace: copiedWorkspace, providers: routeScopes.project });
+    assert.equal(copiedTask.providerId, 'venice:choice-140');
   });
 
   await t.test('large text attachments accept 20 MB and disclose bounded excerpts', async () => {
