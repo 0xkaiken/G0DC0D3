@@ -26,6 +26,8 @@ permissions:
 
 jobs:
   verify:
+    permissions:
+      contents: read
     name: Gate · Tests & Deep Smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -37,6 +39,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:

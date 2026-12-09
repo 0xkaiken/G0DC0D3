@@ -252,8 +252,13 @@ export function resolveMcpSpawnCommand(command, args, localOnly, opts = {}) {
   const platform = opts.platform || process.platform;
   if (!localOnly) {
     if (platform === 'win32' && process.platform === 'win32') {
-      const target = resolveSpawnTarget(command, args, { env: opts.env || process.env });
-      return { ok: true, command: target.command, args: target.args, ...(target.options ? { options: target.options } : {}) };
+      try {
+        const target = resolveSpawnTarget(command, args, { env: opts.env || process.env });
+        return { ok: true, command: target.command, args: target.args, ...(target.options ? { options: target.options } : {}) };
+      } catch (err) {
+        if (err?.code !== 'WINDOWS_BATCH_UNSUPPORTED') throw err;
+        return { ok: false, code: err.code, message: err.message };
+      }
     }
     return { ok: true, command, args };
   }

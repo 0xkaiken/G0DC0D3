@@ -869,7 +869,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     const allowGhAuth = Boolean(authenticatedGh);
     if (authenticatedGh) {
       command = authenticatedGh.command;
-      extraReadOnlyRoots.push(authenticatedGh.binary);
+      if (process.platform !== 'win32') extraReadOnlyRoots.push(authenticatedGh.binary);
     }
     let realUserKeychains = null;
     if (allowGhAuth && USER_HOME) {
@@ -887,8 +887,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         try { extraReadOnlyRoots.push(await fs.realpath('/Library/Keychains')); } catch {}
         try { extraReadOnlyRoots.push(await fs.realpath(path.join(USER_HOME, 'Library', 'Preferences', 'com.apple.security.plist'))); } catch {}
       }
-      // Never serialize host tokens into a Windows sandbox manifest on disk.
-      // Windows authenticates via the explicitly granted gh configuration.
+      // Windows passes tokens only through the verified helper's inherited environment; never in a manifest.
       if (process.platform !== 'win32') {
         if (process.env.GH_TOKEN) devNetworkEnv.GH_TOKEN = process.env.GH_TOKEN;
         if (process.env.GITHUB_TOKEN) devNetworkEnv.GITHUB_TOKEN = process.env.GITHUB_TOKEN;
@@ -1109,14 +1108,21 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         env: winEnv,
         network: effectiveNetwork,
         timeoutMs: effectiveRunTimeout,
-        roFiles: runtime.runtimeFiles,
+        roFiles: [...runtime.runtimeFiles, ...(authenticatedGh ? [authenticatedGh.binary] : [])],
         stdinMode: 'cancel-on-eof',
       });
       const runManifestPath = path.join(scratch, 'run-manifest.json');
       await fs.writeFile(runManifestPath, JSON.stringify(runManifest), 'utf8');
-      const result = await spawnBounded(helper, ['--run-sandbox', runManifestPath], {
+      const { GH_TOKEN, GITHUB_TOKEN, ...helperEnv } = process.env;
+      const helperArgs = ['--run-sandbox', runManifestPath];
+      if (authenticatedGh) {
+        helperArgs.push('--credentialed-gh');
+        if (GH_TOKEN) helperEnv.GH_TOKEN = GH_TOKEN;
+        if (GITHUB_TOKEN) helperEnv.GITHUB_TOKEN = GITHUB_TOKEN;
+      }
+      const result = await spawnBounded(helper, helperArgs, {
         cwd: directory,
-        env: process.env,
+        env: helperEnv,
         timeoutMs: effectiveRunTimeout + 2000,
         signal,
         onOutput,

@@ -317,18 +317,12 @@ await scenario('4 · Local Dev Server Lifecycle (process.start, process.logs, pr
     // On non-elevated Windows, AppContainer WFP kernel isolation blocks host<->AppContainer loopback
     // unless LoopbackExempt is configured as Administrator; verify reachability when allowed and
     // still assert full start/logs/stop lifecycle inside AppContainer.
-    let probeDetail = 'HTTP 200 probed';
-    try {
-      const probe = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2500) });
-      assert.equal(probe.status, 200);
-      assert.equal(await probe.text(), 'hello-from-smoke-server');
-    } catch (err) {
-      if (process.platform === 'win32') {
-        probeDetail = 'AppContainer WFP loopback-isolated (non-elevated)';
-      } else {
-        throw err;
-      }
-    }
+    // This daemon explicitly requests loopback. A failed connection, non-200
+    // response or unexpected body is a failed smoke check on every OS.
+    const probe = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2500) });
+    assert.equal(probe.status, 200);
+    assert.equal(await probe.text(), 'hello-from-smoke-server');
+    const probeDetail = 'HTTP 200 probed';
 
     // Stop server cleanly via process.stop
     const stopped = await execTool(srv, latest, 'process.stop', { processId: started.processId });

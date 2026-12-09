@@ -76,19 +76,13 @@ if ($HasDotnetSdk) {
 $NodeExe = (Get-Command node.exe -ErrorAction SilentlyContinue)
 $NodeBin = if ($NodeExe) { $NodeExe.Source } else { 'node.exe' }
 $CliScript = Join-Path $Root 'bin\g0d.mjs'
-$CmdNode = $NodeBin.Replace('%', '%%')
-$CmdCli = $CliScript.Replace('%', '%%')
 $PsNode = "'" + $NodeBin.Replace("'", "''") + "'"
 $PsCli = "'" + $CliScript.Replace("'", "''") + "'"
 
 @"
 @echo off
 setlocal DisableDelayedExpansion
-if exist "%~dp0runtime\node.exe" (
-  "%~dp0runtime\node.exe" "%~dp0runtime\bin\g0d.mjs" %*
-) else (
-  "$CmdNode" "$CmdCli" %*
-)
+pwsh.exe -NoProfile -File "%~dp0g0d.ps1" %*
 "@ | Set-Content -Encoding ASCII (Join-Path $OutDir 'g0d.cmd')
 
 @"

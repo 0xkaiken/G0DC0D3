@@ -298,7 +298,7 @@ namespace G0DWinSandbox
             {
                 if (mode == "--run-sandbox" && args.Length >= 2)
                 {
-                    return RunSandbox(args[1]);
+                    return RunSandbox(args[1], args.Length == 3 && args[2] == "--credentialed-gh");
                 }
                 if (mode == "--keychain" && args.Length >= 3)
                 {
@@ -659,7 +659,8 @@ namespace G0DWinSandbox
 
         private static IntPtr BuildUnicodeEnvBlock(IDictionary<string, object> envDict)
         {
-            if (envDict == null || envDict.Count == 0) return IntPtr.Zero;
+            // A null pointer inherits the helper's full host environment.
+            // Always send an explicit block, even for an empty allowlist.
             var sorted = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var kv in envDict)
             {
@@ -673,6 +674,7 @@ namespace G0DWinSandbox
             {
                 sb.Append(kv.Key).Append('=').Append(kv.Value).Append('\0');
             }
+            if (sorted.Count == 0) sb.Append('\0');
             sb.Append('\0');
             byte[] bytes = Encoding.Unicode.GetBytes(sb.ToString());
             IntPtr ptr = Marshal.AllocHGlobal(bytes.Length);
@@ -901,7 +903,7 @@ namespace G0DWinSandbox
             return job;
         }
 
-        private static int RunSandbox(string manifestPath)
+        private static int RunSandbox(string manifestPath, bool credentialedGh)
         {
             string rawJson = File.ReadAllText(manifestPath, Encoding.UTF8);
             var serializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
@@ -926,6 +928,7 @@ namespace G0DWinSandbox
             bool allowChildProcesses = ReadBool(spec, "allowChildProcesses", true);
             int memoryLimitMb = ReadInt(spec, "memoryLimitMb", 0);
             int timeoutMs = ReadInt(spec, "timeoutMs", 0);
+            int supervisorPid = ReadInt(spec, "supervisorPid", 0);
             string stdinMode = ReadString(spec, "stdinMode", "ignore");
             string cancelEventName = ReadString(spec, "cancelEvent", null);
 
@@ -936,7 +939,20 @@ namespace G0DWinSandbox
             List<string> denyFiles = ReadStringList(spec, "denyFiles");
             List<string> readOnlyOverrideDirs = ReadStringList(spec, "readOnlyOverrideDirs");
             List<string> placeholderDirs = ReadStringList(spec, "placeholderDirs");
-            var envDict = spec.ContainsKey("env") ? spec["env"] as IDictionary<string, object> : null;
+            var suppliedEnv = spec.ContainsKey("env") ? spec["env"] as IDictionary<string, object> : null;
+            var envDict = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            if (suppliedEnv != null) foreach (var entry in suppliedEnv) envDict[entry.Key] = entry.Value;
+            foreach (string tokenName in new[] { "GH_TOKEN", "GITHUB_TOKEN" }) envDict.Remove(tokenName);
+            if (credentialedGh)
+            {
+                if (!network || !string.IsNullOrEmpty(rawCommandLine) || !Path.IsPathRooted(exe) ||
+                    !Path.GetFileName(exe).Equals("gh.exe", StringComparison.OrdinalIgnoreCase)) return 2;
+                foreach (string tokenName in new[] { "GH_TOKEN", "GITHUB_TOKEN" })
+                {
+                    var value = Environment.GetEnvironmentVariable(tokenName);
+                    if (!string.IsNullOrEmpty(value)) envDict[tokenName] = value;
+                }
+            }
 
             string profileName = "G0DM0D3.SB." + Guid.NewGuid().ToString("N");
             IntPtr acSidPtr = IntPtr.Zero;
@@ -965,9 +981,15 @@ namespace G0DWinSandbox
             IntPtr hInR = IntPtr.Zero, hInW = IntPtr.Zero;
             IntPtr hNul = IntPtr.Zero;
             EventWaitHandle cancelEvent = null;
+            IntPtr supervisor = IntPtr.Zero;
 
             try
             {
+                if (supervisorPid <= 0 || (supervisor = OpenProcess(SYNCHRONIZE, false, supervisorPid)) == IntPtr.Zero)
+                {
+                    Console.Error.WriteLine("Windows sandbox supervisor is unavailable.");
+                    return 126;
+                }
                 IntPtr sidStrPtr;
                 if (!ConvertSidToStringSid(acSidPtr, out sidStrPtr))
                 {
@@ -1036,7 +1058,7 @@ namespace G0DWinSandbox
                     loopbackAdded = ModifyLoopbackExemption(acSidPtr, true);
                 }
 
-                if ((network || allowLoopback) && !loopbackAdded)
+                if (allowLoopback && !loopbackAdded)
                 {
                     Console.Error.WriteLine("Could not apply the Windows AppContainer loopback exemption. Check local Windows policy and permissions.");
                     return 126;
@@ -1283,7 +1305,14 @@ namespace G0DWinSandbox
                     tCancel.Start();
                 }
 
-                // Resume sandboxed child!
+                // Do not dispatch if the supervising runtime exited during setup.
+                if (WaitForSingleObject(supervisor, 0) != WAIT_TIMEOUT)
+                {
+                    TerminateJobObject(hJob, 137);
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                    return 137;
+                }
                 ResumeThread(pi.hThread);
                 CloseHandle(pi.hThread);
 
@@ -1294,7 +1323,7 @@ namespace G0DWinSandbox
                 {
                     uint w = WaitForSingleObject(pi.hProcess, 50);
                     if (w == WAIT_OBJECT_0) break;
-                    if (cancelEvent != null && cancelEvent.WaitOne(0))
+                    if (WaitForSingleObject(supervisor, 0) != WAIT_TIMEOUT || (cancelEvent != null && cancelEvent.WaitOne(0)))
                     {
                         Interlocked.Exchange(ref cancelledFlag, 1);
                         TerminateJobObject(hJob, 137);
@@ -1330,6 +1359,7 @@ namespace G0DWinSandbox
             finally
             {
                 if (hJob != IntPtr.Zero) { try { TerminateJobObject(hJob, 137); } catch { } CloseHandle(hJob); }
+                if (supervisor != IntPtr.Zero) CloseHandle(supervisor);
                 if (hOutR != IntPtr.Zero) CloseHandle(hOutR);
                 if (hOutW != IntPtr.Zero) CloseHandle(hOutW);
                 if (hErrR != IntPtr.Zero) CloseHandle(hErrR);

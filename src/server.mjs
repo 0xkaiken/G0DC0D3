@@ -423,7 +423,10 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         if (process.platform === 'win32') {
           try {
             const rawShim = await fs.readFile(linkPath, 'utf8');
-            installed = available && rawShim.includes('g0dc0d3-managed-shim') && rawShim.toLowerCase().includes(path.resolve(scriptTarget).toLowerCase());
+            const rawPs = await fs.readFile(path.join(binDir, 'g0d.ps1'), 'utf8');
+            const targetLiteral = path.resolve(scriptTarget).replaceAll("'", "''").toLowerCase();
+            installed = available && rawShim.includes('g0dc0d3-managed-shim') &&
+              rawShim.includes('%~dp0g0d.ps1') && rawPs.includes('g0dc0d3-managed-shim') && rawPs.toLowerCase().includes(targetLiteral);
           } catch {}
         } else {
           try { installed = available && (await fs.realpath(linkPath)) === (await fs.realpath(binTarget)); } catch {}
@@ -464,12 +467,20 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           }
           const resolvedScript = path.resolve(scriptTarget);
           const resolvedNode = path.resolve(process.execPath);
-          const cmdLiteral = value => `"${value.replaceAll('%', '%%')}"`;
           const psLiteral = value => `'${value.replaceAll("'", "''")}'`;
-          const cmdBody = `@echo off\r\n:: g0dc0d3-managed-shim\r\nsetlocal DisableDelayedExpansion\r\n${cmdLiteral(resolvedNode)} ${cmdLiteral(resolvedScript)} %*\r\n`;
+          const cmdBody = '@echo off\r\n:: g0dc0d3-managed-shim\r\nsetlocal DisableDelayedExpansion\r\npwsh.exe -NoProfile -File "%~dp0g0d.ps1" %*\r\n';
           const ps1Body = `# g0dc0d3-managed-shim\r\n& ${psLiteral(resolvedNode)} ${psLiteral(resolvedScript)} @args\r\nexit $LASTEXITCODE\r\n`;
           for (const [dest, content] of [[linkPath, cmdBody], [ps1Path, ps1Body]]) {
-            await fs.writeFile(dest, content, { encoding: 'utf8', flag: existingShims.has(dest) ? 'w' : 'wx' });
+            if (!existingShims.has(dest)) {
+              await fs.writeFile(dest, content, { encoding: 'utf8', flag: 'wx' });
+              continue;
+            }
+            // Replace the managed directory entry; never reopen it with truncation.
+            const staged = path.join(binDir, `.g0d-shim-${randomUUID()}`);
+            try {
+              await fs.writeFile(staged, content, { encoding: 'utf8', flag: 'wx' });
+              await fs.rename(staged, dest);
+            } finally { await fs.rm(staged, { force: true }).catch(() => {}); }
           }
           const pathEntries = String(process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean);
           const onPath = pathEntries.some(p => p.replace(/[\\/]+$/, '').toLowerCase() === binDir.toLowerCase());
