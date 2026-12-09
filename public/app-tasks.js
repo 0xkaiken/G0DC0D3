@@ -1764,6 +1764,7 @@ async function loadVeniceCatalog(force = false) {
     veniceCatalog = await api('/api/providers/venice-models' + (force ? '?refresh=1' : ''));
   } catch (error) { veniceCatalog = {...veniceCatalog, warning:error.message}; }
   renderVeniceCatalog();
+  if ($('#model-picker')?.open) renderModelPicker();
   if ($('#settings-dialog')?.open) renderModelSettings();
   renderComposer();
 }

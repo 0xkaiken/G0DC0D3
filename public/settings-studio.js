@@ -650,6 +650,7 @@ $('#privacy-burn-btn')?.addEventListener('click', async () => {
   settingsFeedback('Clearing session telemetry, learning, and ephemeral browser profiles…');
   try {
     const res = await api('/api/privacy/burn', { method: 'POST', body: JSON.stringify({ includeTasks: false }) });
+    closeArtifactDock({ recordDismiss: false });
     window.G0DConclaveWorkflows?.reset();
     if (typeof clearHomeDashSession === 'function') clearHomeDashSession(false);
     if (res.privacy) renderPrivacySettings(res.privacy);
@@ -686,6 +687,7 @@ $('#privacy-shred-all-btn')?.addEventListener('click', async () => {
   settingsFeedback('Deleting saved chats, memories, caches, and logs…');
   try {
     const res = await api('/api/privacy/burn', { method: 'POST', body: JSON.stringify({ includeTasks: true }) });
+    closeArtifactDock({ recordDismiss: false });
     window.G0DConclaveWorkflows?.reset();
     if (typeof clearHomeDashSession === 'function') clearHomeDashSession(true);
     if (res.privacy) renderPrivacySettings(res.privacy);

@@ -187,6 +187,7 @@ function initArtifactSplitter() {
 
 function closeArtifactDock({ recordDismiss = true } = {}) {
   artifactOpenSeq += 1;
+  window.G0DPreviewTabs?.reset();
   if (recordDismiss && artifactDockState.key) artifactDismissedKeys.add(artifactDockState.key);
   if (artifactDockState.onMessage) window.removeEventListener('message', artifactDockState.onMessage);
   if (artifactDockState.onKey) window.removeEventListener('keydown', artifactDockState.onKey);
@@ -305,6 +306,7 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
     artifactDockState.fullscreen = false;
     artifactDockState.inspectMode = false;
     if (!auto) artifactDismissedKeys.delete(artifactDockState.key);
+    window.G0DPreviewTabs?.remember({ taskId, entry, html, files, title, artifactKey, auto }, session);
 
     const dock = $('#artifact-dock');
     const splitter = $('#artifact-splitter');
@@ -362,6 +364,7 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
         <p class="field-help live-console-empty">No console errors or warnings.</p>
       </div>`;
 
+    window.G0DPreviewTabs?.mount(dock);
     const stage = dock.querySelector('.artifact-stage');
     const iframe = dock.querySelector('.artifact-iframe');
     const codePane = dock.querySelector('.artifact-code-view');

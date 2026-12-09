@@ -17,6 +17,9 @@ test('first-run local setup, separate recall control and storage disclosure work
   const evaluate = async expression => JSON.parse((await pool.evaluate(id, { expression: `JSON.stringify(${expression})` })).result);
   await pool.open(id, { url: root + '/', viewport: { width: 1100, height: 800 } });
   await waitFor(() => evaluate(`Boolean(window.G0DApp && !refreshing && document.querySelector('#setup-dialog[open]'))`), 'first-run setup');
+  // CLI discovery changes the dialog height independently of /api/state.
+  // Aim the physical click after that layout and the opening animation settle.
+  await waitFor(() => evaluate(`!document.querySelector('#setup-refresh').disabled && document.querySelector('#setup-dialog').getAnimations().every(a => a.playState === 'finished')`), 'setup discovery and opening animation settled');
   await pool.act(id, { action: 'click', selector: '#setup-local' });
   await waitFor(() => evaluate(`document.querySelector('#settings-dialog').open && document.activeElement.id === 'local-model-url'`), 'local model form focused').catch(async error => {
     error.message += `: ${JSON.stringify(await evaluate(`({ settingsOpen: document.querySelector('#settings-dialog').open, setupOpen: document.querySelector('#setup-dialog').open, active: document.activeElement?.id, localVisible: document.querySelector('#local-model-url')?.checkVisibility() })`))}`;

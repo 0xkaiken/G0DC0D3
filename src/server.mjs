@@ -69,6 +69,7 @@ const STATIC_FILES = Object.freeze({
   '/app-tasks.js': ['app-tasks.js', 'text/javascript'],
   '/services-hub.js': ['services-hub.js', 'text/javascript'],
   '/timeline.js': ['timeline.js', 'text/javascript'],
+  '/preview-tabs.js': ['preview-tabs.js', 'text/javascript'],
   '/workspace-docks.js': ['workspace-docks.js', 'text/javascript'],
   '/workspace-events.js': ['workspace-events.js', 'text/javascript'],
   '/workspace-actions.js': ['workspace-actions.js', 'text/javascript'],
@@ -623,9 +624,11 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         return;
       }
       if(req.method==='POST' && url.pathname==='/api/attachments/extract') {
-        const body=await readBody(req, 8 * 1024 * 1024);
+        // 20 MiB decoded PDF plus base64 expansion and the JSON envelope.
+        const body=await readBody(req, 28 * 1024 * 1024);
         if(typeof body.dataBase64!=='string'||!body.dataBase64.trim())throw Object.assign(new Error('Provide base64 file data.'),{status:400,code:'INVALID_ATTACHMENT'});
         const raw=Buffer.from(body.dataBase64,'base64');
+        if(raw.length > 20 * 1024 * 1024) throw Object.assign(new Error('PDF exceeds the 20 MB attachment limit.'),{status:413,code:'ATTACHMENT_TOO_LARGE'});
         const extracted=extractPdfText(raw, 400000);
         return send(res,200,{...extracted,name:String(body.name||'document.pdf').slice(0,120)});
       }
