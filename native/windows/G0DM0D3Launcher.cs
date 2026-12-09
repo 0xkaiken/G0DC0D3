@@ -571,7 +571,6 @@ internal sealed class MainForm : Form
               window.webkit.messageHandlers = Object.assign(window.webkit.messageHandlers || {}, {
                 setAppearance: post('setAppearance'),
                 chooseRepository: post('chooseRepository'),
-                quickLook: post('quickLook'),
                 alerts: post('alerts'),
                 appUpdater: post('appUpdater'),
               });
@@ -665,18 +664,6 @@ internal sealed class MainForm : Form
                     });
                     break;
 
-                case "quickLook":
-                    if (hasPayload && payload.ValueKind == JsonValueKind.Object)
-                    {
-                        var root = payload.TryGetProperty("root", out var r) ? r.GetString() : null;
-                        var file = payload.TryGetProperty("file", out var f) ? f.GetString() : null;
-                        if (!string.IsNullOrEmpty(root) && !string.IsNullOrEmpty(file))
-                        {
-                            OpenValidatedWorktreeFile(root, file);
-                        }
-                    }
-                    break;
-
                 case "alerts":
                     if (hasPayload && payload.ValueKind == JsonValueKind.Object)
                     {
@@ -756,35 +743,6 @@ internal sealed class MainForm : Form
                 break;
             }
         }
-    }
-
-    private void OpenValidatedWorktreeFile(string root, string relFile)
-    {
-        try
-        {
-            var worktreesParent = Path.GetFullPath(Path.Combine(_dataDir, "git-worktrees"))
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var folder = Path.GetFullPath(root)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var folderParent = Path.GetDirectoryName(folder) ?? "";
-            var folderLeaf = Path.GetFileName(folder);
-            if (!Guid.TryParse(folderLeaf, out _) ||
-                !folderParent.Equals(worktreesParent, StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
-            var candidate = Path.GetFullPath(Path.Combine(folder, relFile));
-            if (!candidate.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
-            if (!File.Exists(candidate) || (File.GetAttributes(candidate) & FileAttributes.ReparsePoint) != 0)
-            {
-                return;
-            }
-            Process.Start(new ProcessStartInfo(candidate) { UseShellExecute = true });
-        }
-        catch { }
     }
 
     private void ApplyWindowAppearance(string baseTheme, string? bgHex)

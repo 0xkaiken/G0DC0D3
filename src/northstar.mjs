@@ -432,6 +432,7 @@ export async function runShellCommand(command, cwd, { timeoutMs = 120_000, signa
 }
 
 async function gitExec(args, cwd, { configRepoRoot = cwd, trim = true } = {}) {
+  if (!GIT_BIN) throw Object.assign(new Error('Install Git for Windows or configure an absolute G0D_GIT_BINARY.'), { code: 'GIT_UNAVAILABLE' });
   const extraFlags = configRepoRoot ? await neutralizeRepoGitConfigFlags(configRepoRoot) : [];
   const { stdout } = await execFileAsync(GIT_BIN, [...SAFE_GIT_FLAGS, ...extraFlags, ...args], {
     cwd,

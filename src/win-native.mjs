@@ -389,34 +389,25 @@ export function killProcessTreeSync(pid) {
  * @param {Record<string, string | undefined>} [env]
  * @param {string} [platform]
  */
-let cachedGitBinary = null;
 export function resolveGitBinary(env = process.env, platform = process.platform) {
-  const override = typeof env?.G0D_GIT_BINARY === 'string' && env.G0D_GIT_BINARY.trim() && path.isAbsolute(env.G0D_GIT_BINARY.trim())
-    ? env.G0D_GIT_BINARY.trim()
-    : null;
-  if (override) return override;
-  if (platform !== 'win32') return '/usr/bin/git';
-  if (cachedGitBinary && isRegularFileSync(cachedGitBinary)) return cachedGitBinary;
+  const flavor = platform === 'win32' ? path.win32 : path.posix;
+  const override = String(env?.G0D_GIT_BINARY || '').trim();
+  if (platform !== 'win32') return flavor.isAbsolute(override) ? override : 'git';
+  if (flavor.isAbsolute(override) && /\.exe$/i.test(override) && isRegularFileSync(override)) return override;
   const programFiles = env.ProgramFiles || 'C:\\Program Files';
   const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
   const fixed = [
-    path.join(programFiles, 'Git', 'cmd', 'git.exe'),
-    path.join(programFiles, 'Git', 'mingw64', 'bin', 'git.exe'),
-    path.join(programFiles, 'Git', 'bin', 'git.exe'),
-    path.join(programFilesX86, 'Git', 'cmd', 'git.exe'),
+    flavor.join(programFiles, 'Git', 'cmd', 'git.exe'),
+    flavor.join(programFiles, 'Git', 'mingw64', 'bin', 'git.exe'),
+    flavor.join(programFiles, 'Git', 'bin', 'git.exe'),
+    flavor.join(programFilesX86, 'Git', 'cmd', 'git.exe'),
   ];
   for (const c of fixed) {
-    if (isRegularFileSync(c)) {
-      cachedGitBinary = c;
-      return c;
-    }
+    if (flavor.isAbsolute(c) && isRegularFileSync(c)) return c;
   }
-  const found = findWindowsExecutableSync('git.exe', { env });
-  if (found) {
-    cachedGitBinary = found;
-    return found;
-  }
-  return 'git.exe';
+  // Never allow CreateProcess to search the repository for a Git executable.
+  // A nonstandard Windows install must be configured with an absolute path.
+  return null;
 }
 
 export function nullDevicePath(platform = process.platform) {

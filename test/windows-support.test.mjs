@@ -9,18 +9,29 @@ import { findChromiumBinary } from '../src/browser-env.mjs';
 import { renderWindowsTaskXml } from '../src/cron.mjs';
 import { ProcessDaemonPool } from '../src/process-daemons.mjs';
 import { windowsDpapiKeychain } from '../src/provider-settings.mjs';
-import { executionBoundaryForPlatform, isSandboxSupportedPlatform, runCommand, runReadOnlyWorker } from '../src/runner.mjs';
+import { executionBoundaryForPlatform, isSandboxSupportedPlatform, parseWindowsAuthenticatedGh, runCommand, runReadOnlyWorker } from '../src/runner.mjs';
 import { isProtectedDirectoryPath } from '../src/workspace-grants.mjs';
 import {
   buildWindowsSandboxManifest,
   buildWindowsWorkerManifest,
   isPathWithin,
   pathsEqual,
+  resolveGitBinary,
   resolveSpawnTarget,
   windowsProtectedSubtrees,
 } from '../src/win-native.mjs';
 
 const onlyWindows = { skip: process.platform !== 'win32' && 'Windows-only native integration test' };
+
+test('Windows host tools require literal authenticated gh arguments and configured Git', () => {
+  assert.deepEqual(parseWindowsAuthenticatedGh('gh pr view 42 --repo owner/project'), ['pr', 'view', '42', '--repo', 'owner/project']);
+  assert.equal(parseWindowsAuthenticatedGh('gh pr view 42 --repo "owner/project"'), null);
+  assert.equal(parseWindowsAuthenticatedGh('gh pr view 42 --web'), null);
+  assert.equal(parseWindowsAuthenticatedGh('gh pr view 42 --repo 100%'), null);
+  assert.equal(resolveGitBinary({ ProgramFiles: 'relative', 'ProgramFiles(x86)': 'relative', G0D_GIT_BINARY: 'git.exe' }, 'win32'), null);
+  assert.equal(resolveGitBinary({}, 'linux'), 'git');
+  assert.equal(resolveGitBinary({ G0D_GIT_BINARY: '/custom/bin/git' }, 'darwin'), '/custom/bin/git');
+});
 
 test('Windows sandbox manifest & platform classification enforce AppContainer + JobObject defaults', () => {
   assert.equal(isSandboxSupportedPlatform('win32'), true);

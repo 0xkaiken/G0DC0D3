@@ -27,6 +27,7 @@ function sanitizedGitEnv(extra = {}) {
 }
 
 export async function neutralizeRepoGitConfigFlags(repoRoot) {
+  if (!GIT) throw Object.assign(new Error('Install Git for Windows or configure an absolute G0D_GIT_BINARY.'), { code: 'GIT_UNAVAILABLE' });
   const extra = [];
   if (!repoRoot) return extra;
   const dotGit = path.join(repoRoot, '.git');
@@ -86,6 +87,7 @@ export async function neutralizeRepoGitConfigFlags(repoRoot) {
 }
 
 async function run(args, { cwd, timeout = 5000 } = {}) {
+  if (!GIT) throw Object.assign(new Error('Install Git for Windows or configure an absolute G0D_GIT_BINARY.'), { code: 'GIT_UNAVAILABLE' });
   const extraFlags = cwd ? await neutralizeRepoGitConfigFlags(cwd) : [];
   return new Promise((resolve, reject) => {
     const ceiling = cwd ? path.dirname(path.resolve(cwd)) : undefined;

@@ -20,7 +20,15 @@ const fault = (code, message) => Object.assign(new Error(message), { code });
 const sbQuote = value => JSON.stringify(value);
 export const RUNNER_LIMITS = Object.freeze({ maxTimeoutMs: 120000, maxCheckTimeoutMs: 300000, defaultTimeoutMs: 30000, maxOutputBytes: 65536, maxCommandChars: 16000 });
 export const shellQuote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
-const winCmdQuote = value => '"' + String(value).replace(/"/g, '""') + '"';
+// Use a deliberately narrow literal grammar for credentialed Windows gh.
+// Unsupported quoting/operators never run with GitHub credentials.
+export function parseWindowsAuthenticatedGh(command) {
+  if (!isReadOnlyGhCommand(command)) return null;
+  const tokens = command.trim().split(/ +/).slice(1);
+  if (!tokens.every(token => /^[A-Za-z0-9_./:=,@+\-]+$/.test(token))) return null;
+  if (tokens.some(token => /^--(?:web|template|jq|hostname)(?:=|$)|^-[twq]/.test(token))) return null;
+  return tokens;
+}
 
 export function isSandboxSupportedPlatform(platform = process.platform) {
   return platform === 'darwin' || platform === 'linux' || platform === 'win32';
@@ -338,8 +346,12 @@ const withinRoot = (file, root) => isPathWithin(file, root);
  */
 export async function resolveAuthenticatedGh(command, { trustedBinDirs = TRUSTED_GH_BINS, deniedRoots = [] } = {}) {
   if (!isReadOnlyGhCommand(command)) return null;
+  const args = process.platform === 'win32' ? parseWindowsAuthenticatedGh(command) : null;
+  if (process.platform === 'win32' && !args) {
+    throw fault('GH_ARGUMENTS_UNSUPPORTED', 'Authenticated Windows GitHub commands require literal, space-separated arguments.');
+  }
   const excluded = await Promise.all(deniedRoots.filter(Boolean).map(root => fs.realpath(root).catch(() => path.resolve(root))));
-  const ghNames = process.platform === 'win32' ? ['gh.exe', 'gh'] : ['gh'];
+  const ghNames = process.platform === 'win32' ? ['gh.exe'] : ['gh'];
   for (const directory of trustedBinDirs) {
     if (!path.isAbsolute(directory)) continue;
     for (const ghName of ghNames) {
@@ -350,8 +362,8 @@ export async function resolveAuthenticatedGh(command, { trustedBinDirs = TRUSTED
         if (!stat.isFile()) continue;
         if (process.platform !== 'win32' && (stat.mode & 0o022)) continue;
         await fs.access(binary, process.platform === 'win32' ? fsConstants.R_OK : fsConstants.X_OK);
-        const quoted = process.platform === 'win32' ? winCmdQuote(binary) : shellQuote(binary);
-        return { binary, command: command.replace(/^\s*gh(?=\s)/, () => quoted) };
+        if (args) return { binary, args, command };
+        return { binary, command: command.replace(/^\s*gh(?=\s)/, () => shellQuote(binary)) };
       } catch {}
     }
   }
@@ -875,8 +887,12 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         try { extraReadOnlyRoots.push(await fs.realpath('/Library/Keychains')); } catch {}
         try { extraReadOnlyRoots.push(await fs.realpath(path.join(USER_HOME, 'Library', 'Preferences', 'com.apple.security.plist'))); } catch {}
       }
-      if (process.env.GH_TOKEN) devNetworkEnv.GH_TOKEN = process.env.GH_TOKEN;
-      if (process.env.GITHUB_TOKEN) devNetworkEnv.GITHUB_TOKEN = process.env.GITHUB_TOKEN;
+      // Never serialize host tokens into a Windows sandbox manifest on disk.
+      // Windows authenticates via the explicitly granted gh configuration.
+      if (process.platform !== 'win32') {
+        if (process.env.GH_TOKEN) devNetworkEnv.GH_TOKEN = process.env.GH_TOKEN;
+        if (process.env.GITHUB_TOKEN) devNetworkEnv.GITHUB_TOKEN = process.env.GITHUB_TOKEN;
+      }
     }
     const node = runtime.nodeFile;
     // Home, npm cache, temporary files and configuration are private to this call.
@@ -1072,8 +1088,8 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
 
       if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
       const runManifest = buildWindowsSandboxManifest({
-        exe: comspec,
-        rawCommandLine: `"${comspec}" /d /s /c "${command}"`,
+        ...(authenticatedGh ? { exe: authenticatedGh.binary, args: authenticatedGh.args } :
+          { exe: comspec, rawCommandLine: `"${comspec}" /d /s /c "${command}"` }),
         cwd: directory,
         workspace: root,
         workspaceReadOnly,

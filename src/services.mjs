@@ -155,7 +155,8 @@ export function createServiceStatus({
         environment.G0D_GIT_BINARY && path.isAbsolute(environment.G0D_GIT_BINARY) ? environment.G0D_GIT_BINARY : null,
         ...(process.platform === 'win32'
           ? [resolveGitBinary(environment, 'win32')]
-          : ['/opt/homebrew/bin/git', '/usr/local/bin/git', '/usr/bin/git'])
+          : [...String(environment.PATH || '').split(path.delimiter).filter(path.isAbsolute).map(dir => path.join(dir, 'git')),
+            '/opt/homebrew/bin/git', '/usr/local/bin/git', '/usr/bin/git'])
       ]);
       let gitVersion = null;
       if (gitBin) {

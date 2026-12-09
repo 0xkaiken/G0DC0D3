@@ -15,6 +15,7 @@ const NULL_DEV = nullDevicePath();
 const FALSE_CMD = falseCommandPath();
 
 async function git(cwd, args, input) {
+  if (!GIT_BIN) throw Object.assign(new Error('Install Git for Windows or configure an absolute G0D_GIT_BINARY.'), { code: 'GIT_UNAVAILABLE' });
   const extraFlags = cwd ? await neutralizeRepoGitConfigFlags(cwd) : [];
   return new Promise((resolve, reject) => {
     const child = execFile(
@@ -73,12 +74,18 @@ async function readSelected({ root, createdFiles = [] }, name) {
     typeof name !== 'string' ||
     !name ||
     name.includes('\0') ||
+    (process.platform === 'win32' && /[\\:]/.test(name)) ||
     name.split('/').some((part) => !part || ['.', '..', '.git', '.g0dc0d3'].includes(part.toLowerCase()))
   )
     throw new Error('Choose a tracked file.');
   const tracked = await git(root, ['ls-files', '--cached', '-z', '--', name]);
   if (tracked !== name + '\0' && !createdFiles.includes(name)) throw new Error('Choose one tracked file.');
   const target = path.join(root, name);
+  if (process.platform === 'win32') {
+    for (let entry = target; entry !== path.dirname(entry); entry = path.dirname(entry)) {
+      if ((await fs.lstat(entry)).isSymbolicLink()) throw new Error('Linked files are unavailable for preview.');
+    }
+  }
   if (!pathsEqual(await fs.realpath(target), target))
     throw new Error('Linked files are unavailable for preview.');
   const stat = await fs.lstat(target);
