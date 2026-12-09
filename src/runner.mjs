@@ -26,7 +26,11 @@ export function parseWindowsAuthenticatedGh(command) {
   if (!isReadOnlyGhCommand(command)) return null;
   const tokens = command.trim().split(/ +/).slice(1);
   if (!tokens.every(token => /^[A-Za-z0-9_./:=,@+\-]+$/.test(token))) return null;
-  if (tokens.some(token => /^--(?:web|template|jq|hostname)(?:=|$)|^-[twq]/.test(token))) return null;
+  // Do not forward any auth subcommand or short flags that can be bundled.
+  // Credentialed dispatch is limited to literal read operations and known options.
+  if (tokens[0] === 'auth') return null;
+  if (tokens.some(token => token.startsWith('-') &&
+      !/^(?:-R|--(?:repo|json|limit|state|author|assignee|label|base|head|comments|patch|name-only)(?:=[A-Za-z0-9_./:=,@+\-]+)?)$/.test(token))) return null;
   return tokens;
 }
 
@@ -327,8 +331,9 @@ function isReadOnlyGhCommand(command) {
   if (typeof command !== 'string') return false;
   const trimmed = command.trim();
   if (/[;&|`$<>()\r\n]/.test(trimmed)) return false;
+  if (/^gh\s+auth(?:\s|$)/.test(trimmed)) return /^gh\s+auth\s+status$/.test(trimmed);
   if (/(?:^|\s)(?:-t|--show-token)(?:=|\s|$)/.test(trimmed)) return false;
-  return /^gh\s+(?:(?:repo|pr|issue|release|run|workflow)\s+(?:list|view|diff|checks|status)\b|status\b|auth\s+status\b)/.test(trimmed);
+  return /^gh\s+(?:(?:repo|pr|issue|release|run|workflow)\s+(?:list|view|diff|checks|status)\b|status\b)/.test(trimmed);
 }
 
 const TRUSTED_GH_BINS = process.platform === 'win32'
@@ -561,10 +566,20 @@ function boundedStreamBuffer(maxBytes) {
   };
 }
 
+export function redactCredentialOutput(text, credentials, { truncated = false } = {}) {
+  if (!credentials.length) return text;
+  if (truncated) return '[credentialed output omitted because it was truncated]';
+  // A replacement marker must not itself equal a credential. Match the exact
+  // injected values, longest first, in one pass without reprocessing replacements.
+  const alternatives = [...new Set(credentials)].filter(Boolean).sort((a, b) => b.length - a.length)
+    .map(value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return alternatives.length ? text.replace(new RegExp(alternatives.join('|'), 'g'), '[redacted]') : text;
+}
+
 let cachedPsBinary;
 // All processes inherit the OS sandbox. A separate process group is killed even
 // after the shell exits, so ordinary background children cannot outlive a call.
-async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, input, maxOutputBytes = RUNNER_LIMITS.maxOutputBytes, onOutput, sampleDescendants = true, cancelOnStdinEof = false } = {}) {
+async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, input, maxOutputBytes = RUNNER_LIMITS.maxOutputBytes, onOutput, sampleDescendants = true, cancelOnStdinEof = false, redactSecrets = [] } = {}) {
   if (cachedPsBinary === undefined) cachedPsBinary = process.platform === 'win32' ? null : await resolvePsBinary();
   const psBin = sampleDescendants ? cachedPsBinary : null;
   return new Promise((resolve, reject) => {
@@ -590,13 +605,19 @@ async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, inp
     };
     const finish = (cause, code = null, sig = null) => {
       if (settled) return; settled = true; clearTimeout(timer); clearTimeout(grace); clearInterval(monitor); signal?.removeEventListener('abort', abort); kill();
-      if (typeof onOutput === 'function') {
+      const stdout = redactCredentialOutput(stdoutBuf.toString(), redactSecrets, { truncated: stdoutBuf.truncated || drainUncertain });
+      const stderr = redactCredentialOutput(stderrBuf.toString(), redactSecrets, { truncated: stderrBuf.truncated || drainUncertain });
+      if (typeof onOutput === 'function' && redactSecrets.length) {
+        for (const [streamName, content] of [['stdout', stdout], ['stderr', stderr]]) {
+          if (content) { try { onOutput(streamName, content); } catch {} }
+        }
+      } else if (typeof onOutput === 'function') {
         for (const streamName of ['stdout', 'stderr']) {
           const tail = streamDecoders[streamName].end();
           if (tail) { try { onOutput(streamName, tail); } catch {} }
         }
       }
-      if (cause) reject(cause); else resolve({ ok: true, exitCode: code, signal: sig, stdout: stdoutBuf.toString(), stderr: stderrBuf.toString(), timedOut, cancelled, truncated: stdoutBuf.truncated || stderrBuf.truncated, detachedObserved, drainUncertain, durationMs: Date.now() - started });
+      if (cause) reject(cause); else resolve({ ok: true, exitCode: code, signal: sig, stdout, stderr, timedOut, cancelled, truncated: stdoutBuf.truncated || stderrBuf.truncated, detachedObserved, drainUncertain, durationMs: Date.now() - started });
     };
     const stop = () => {
       kill({ gracefulFirst: true });
@@ -659,7 +680,7 @@ async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, inp
     let streamedBytes = 0;
     const receive = (buf, streamName) => bytes => {
       buf.push(bytes);
-      if (typeof onOutput === 'function' && streamedBytes < maxOutputBytes) {
+      if (typeof onOutput === 'function' && !redactSecrets.length && streamedBytes < maxOutputBytes) {
         const remaining = maxOutputBytes - streamedBytes;
         const capped = bytes.length > remaining ? trimIncompleteTrailingUtf8(bytes.subarray(0, remaining)) : bytes;
         streamedBytes += bytes.length > remaining ? remaining : capped.length;
@@ -1108,6 +1129,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         env: winEnv,
         network: effectiveNetwork,
         timeoutMs: effectiveRunTimeout,
+        allowChildProcesses: !authenticatedGh,
         roFiles: [...runtime.runtimeFiles, ...(authenticatedGh ? [authenticatedGh.binary] : [])],
         stdinMode: 'cancel-on-eof',
       });
@@ -1123,6 +1145,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       const result = await spawnBounded(helper, helperArgs, {
         cwd: directory,
         env: helperEnv,
+        redactSecrets: authenticatedGh ? [GH_TOKEN, GITHUB_TOKEN].filter(Boolean) : [],
         timeoutMs: effectiveRunTimeout + 2000,
         signal,
         onOutput,
@@ -1271,7 +1294,8 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
       const runArgs = bwrapCommandArgs({ ...common, command });
       const effectiveRunTimeout = maxTimeoutOverrideMs ? Math.min(timeoutMs ?? grant.timeoutMs, effectiveMaxTimeoutMs) : Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs);
-      const result = await spawnBounded(bwrap, runArgs, { cwd: directory, env, timeoutMs: effectiveRunTimeout, signal, onOutput, sampleDescendants: false });
+      const result = await spawnBounded(bwrap, runArgs, { cwd: directory, env, timeoutMs: effectiveRunTimeout, signal, onOutput, sampleDescendants: false,
+        redactSecrets: allowGhAuth ? [devNetworkEnv.GH_TOKEN, devNetworkEnv.GITHUB_TOKEN].filter(Boolean) : [] });
       return { ...result, executionBoundary: executionBoundaryForPlatform('linux', { readOnly: workspaceReadOnly }), network: effectiveNetwork, lifecycleBoundary: 'linux-pid-namespace-die-with-parent' };
       } finally {
         for (const ph of heldPlaceholders) {
@@ -1305,7 +1329,8 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     }
     if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
     const effectiveRunTimeout = maxTimeoutOverrideMs ? Math.min(timeoutMs ?? grant.timeoutMs, effectiveMaxTimeoutMs) : Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs);
-    const result = await spawnBounded('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], { cwd: directory, env, timeoutMs: effectiveRunTimeout, signal, onOutput });
+    const result = await spawnBounded('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], { cwd: directory, env, timeoutMs: effectiveRunTimeout, signal, onOutput,
+      redactSecrets: allowGhAuth ? [devNetworkEnv.GH_TOKEN, devNetworkEnv.GITHUB_TOKEN].filter(Boolean) : [] });
     return { ...result, executionBoundary: executionBoundaryForPlatform('darwin', { readOnly: workspaceReadOnly }), network: effectiveNetwork, lifecycleBoundary: 'experimental-foreground-best-effort-descendant-cleanup' };
   } finally {
     // Restore permissions on chmod 0000 sentinels before recursive cleanup.

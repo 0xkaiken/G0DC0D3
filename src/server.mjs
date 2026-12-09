@@ -424,9 +424,12 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           try {
             const rawShim = await fs.readFile(linkPath, 'utf8');
             const rawPs = await fs.readFile(path.join(binDir, 'g0d.ps1'), 'utf8');
-            const targetLiteral = path.resolve(scriptTarget).replaceAll("'", "''").toLowerCase();
+            const psTarget = path.resolve(scriptTarget).replaceAll("'", "''").toLowerCase();
+            const cmdTarget = path.resolve(scriptTarget).replaceAll('%', '%%').toLowerCase();
+            const cmdNode = path.resolve(process.execPath).replaceAll('%', '%%').toLowerCase();
             installed = available && rawShim.includes('g0dc0d3-managed-shim') &&
-              rawShim.includes('%~dp0g0d.ps1') && rawPs.includes('g0dc0d3-managed-shim') && rawPs.toLowerCase().includes(targetLiteral);
+              rawShim.toLowerCase().includes(`"${cmdNode}" "${cmdTarget}"`) &&
+              rawPs.includes('g0dc0d3-managed-shim') && rawPs.toLowerCase().includes(psTarget);
           } catch {}
         } else {
           try { installed = available && (await fs.realpath(linkPath)) === (await fs.realpath(binTarget)); } catch {}
@@ -468,7 +471,10 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const resolvedScript = path.resolve(scriptTarget);
           const resolvedNode = path.resolve(process.execPath);
           const psLiteral = value => `'${value.replaceAll("'", "''")}'`;
-          const cmdBody = '@echo off\r\n:: g0dc0d3-managed-shim\r\nsetlocal DisableDelayedExpansion\r\npwsh.exe -NoProfile -File "%~dp0g0d.ps1" %*\r\n';
+          const cmdLiteral = value => `"${value.replaceAll('%', '%%')}"`;
+          const utf8 = /[^\x00-\x7f]/.test(resolvedNode + resolvedScript)
+            ? '"%SystemRoot%\\System32\\chcp.com" 65001 >nul || exit /b 1\r\n' : '';
+          const cmdBody = `@echo off\r\n:: g0dc0d3-managed-shim\r\nsetlocal DisableDelayedExpansion\r\n${utf8}${cmdLiteral(resolvedNode)} ${cmdLiteral(resolvedScript)} %*\r\n`;
           const ps1Body = `# g0dc0d3-managed-shim\r\n& ${psLiteral(resolvedNode)} ${psLiteral(resolvedScript)} @args\r\nexit $LASTEXITCODE\r\n`;
           for (const [dest, content] of [[linkPath, cmdBody], [ps1Path, ps1Body]]) {
             if (!existingShims.has(dest)) {
