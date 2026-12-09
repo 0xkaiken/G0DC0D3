@@ -24,7 +24,7 @@ export async function applyFileEffect(scope, effect, { signal } = {}) {
     extraDirectories: [], execution: { enabled: true, network: false },
   };
   const result = await withTaskProcess(task,
-    { command: `exec ${shellQuote(process.execPath)} ${shellQuote(worker)}`, timeoutMs: 15000 },
+    { command: `exec ${shellQuote(process.execPath)} ${shellQuote(worker)}`, timeoutMs: 30000 },
     { signal, input: JSON.stringify({ ...effect, root, path: scope.relPath }), readFiles: [worker], authenticateGh: false });
   // A killed worker may have completed the rename. Let the operation journal
   // record uncertainty rather than automatically retrying a possible effect.
