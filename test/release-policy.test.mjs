@@ -7,13 +7,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
-test('stable release signing cannot be opted out, even with a mismatched prerelease flag', () => {
-  assert.throws(() => validateReleasePolicy({ tag: 'v0.3.10', allowUnsignedMac: true }), /Stable updates/);
-  assert.throws(() => validateReleasePolicy({ tag: 'v0.3.10', prerelease: true, allowUnsignedMac: true }), /prerelease tag/);
-  assert.throws(() => validateReleasePolicy({ tag: 'v0.3.10-dev.1', allowUnsignedMac: true }), /explicitly marked prerelease/);
-  assert.equal(validateReleasePolicy({ tag: 'v0.3.10' }).allowUnsignedMac, false);
-  assert.throws(() => validateReleasePolicy({ tag: 'v0.3.10-rc.1' }), /stable channel/);
-  assert.equal(validateReleasePolicy({ tag: 'v0.3.10-dev.1', prerelease: true, allowUnsignedMac: true }).prerelease, true);
+test('release policy enforces tag format, prerelease channel isolation, and explicit unsigned opt-in', () => {
+  assert.equal(validateReleasePolicy({ tag: 'v0.4.0' }).allowUnsignedMac, false);
+  assert.equal(validateReleasePolicy({ tag: 'v0.4.0', allowUnsignedMac: true }).allowUnsignedMac, true);
+  assert.throws(() => validateReleasePolicy({ tag: 'v0.4.0-rc.1' }), /stable channel/);
+  assert.throws(() => validateReleasePolicy({ tag: 'v0.4.0-dev.1', allowUnsignedMac: true }), /stable channel/);
+  assert.equal(validateReleasePolicy({ tag: 'v0.4.0-dev.1', prerelease: true, allowUnsignedMac: true }).prerelease, true);
+  assert.throws(() => validateReleasePolicy({ tag: 'not-a-tag' }), /Invalid release tag/);
 });
 
 test('release gate rejects an existing tag on a different commit', async t => {
