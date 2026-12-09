@@ -43,7 +43,7 @@ cd G0DC0D3
 npm start
 ```
 
-**Windows 10/11** *(native Win32 AppContainer + JobObject sandbox, DPAPI secret vault, native desktop launcher & `g0d` CLI)*:
+**Windows 10/11** *(PowerShell 7 required; native AppContainer sandbox, DPAPI vault, desktop launcher, and `g0d` CLI)*:
 ```powershell
 git clone https://github.com/elder-plinius/G0DC0D3.git
 cd G0DC0D3

@@ -450,20 +450,27 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         if (process.platform === 'win32') {
           const linkPath = path.join(binDir, 'g0d.cmd');
           const ps1Path = path.join(binDir, 'g0d.ps1');
-          try {
-            const existing = await fs.readFile(linkPath, 'utf8');
-            if (!existing.includes('g0dc0d3-managed-shim')) {
-              return send(res, 409, { error: `Refusing to overwrite existing unmanaged file at ${linkPath}.` });
+          const existingShims = new Set();
+          for (const dest of [linkPath, ps1Path]) {
+            try {
+              const stat = await fs.lstat(dest);
+              if (!stat.isFile() || stat.size > 16384 || !(await fs.readFile(dest, 'utf8')).split(/\r?\n/).some(line => /^(?:::|#) g0dc0d3-managed-shim$/.test(line))) {
+                return send(res, 409, { error: `Refusing to overwrite existing unmanaged file at ${dest}.` });
+              }
+              existingShims.add(dest);
+            } catch (err) {
+              if (err?.code !== 'ENOENT') return send(res, 500, { error: 'Could not inspect target CLI path.' });
             }
-          } catch (err) {
-            if (err?.code !== 'ENOENT') return send(res, 500, { error: err?.message || 'Could not inspect target CLI path.' });
           }
           const resolvedScript = path.resolve(scriptTarget);
           const resolvedNode = path.resolve(process.execPath);
-          const cmdBody = `@echo off\r\n:: g0dc0d3-managed-shim\r\nsetlocal\r\n"${resolvedNode}" "${resolvedScript}" %*\r\n`;
-          const ps1Body = `# g0dc0d3-managed-shim\r\n& "${resolvedNode}" "${resolvedScript}" @args\r\nexit $LASTEXITCODE\r\n`;
-          await fs.writeFile(linkPath, cmdBody, 'utf8');
-          await fs.writeFile(ps1Path, ps1Body, 'utf8');
+          const cmdLiteral = value => `"${value.replaceAll('%', '%%')}"`;
+          const psLiteral = value => `'${value.replaceAll("'", "''")}'`;
+          const cmdBody = `@echo off\r\n:: g0dc0d3-managed-shim\r\nsetlocal DisableDelayedExpansion\r\n${cmdLiteral(resolvedNode)} ${cmdLiteral(resolvedScript)} %*\r\n`;
+          const ps1Body = `# g0dc0d3-managed-shim\r\n& ${psLiteral(resolvedNode)} ${psLiteral(resolvedScript)} @args\r\nexit $LASTEXITCODE\r\n`;
+          for (const [dest, content] of [[linkPath, cmdBody], [ps1Path, ps1Body]]) {
+            await fs.writeFile(dest, content, { encoding: 'utf8', flag: existingShims.has(dest) ? 'w' : 'wx' });
+          }
           const pathEntries = String(process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean);
           const onPath = pathEntries.some(p => p.replace(/[\\/]+$/, '').toLowerCase() === binDir.toLowerCase());
           return send(res, 200, { ok: true, installed: true, linkPath, binTarget: resolvedScript, onPath, hint: onPath ? 'Ready — run "g0d" in PowerShell, Windows Terminal, or Command Prompt.' : `Add ${binDir} to your User PATH, then run "g0d" in any terminal.` });

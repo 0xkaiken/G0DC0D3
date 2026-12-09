@@ -75,14 +75,19 @@ if ($HasDotnetSdk) {
 # 3. Emit Windows CLI shims (g0d.cmd + g0d.ps1)
 $NodeExe = (Get-Command node.exe -ErrorAction SilentlyContinue)
 $NodeBin = if ($NodeExe) { $NodeExe.Source } else { 'node.exe' }
+$CliScript = Join-Path $Root 'bin\g0d.mjs'
+$CmdNode = $NodeBin.Replace('%', '%%')
+$CmdCli = $CliScript.Replace('%', '%%')
+$PsNode = "'" + $NodeBin.Replace("'", "''") + "'"
+$PsCli = "'" + $CliScript.Replace("'", "''") + "'"
 
 @"
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 if exist "%~dp0runtime\node.exe" (
   "%~dp0runtime\node.exe" "%~dp0runtime\bin\g0d.mjs" %*
 ) else (
-  "$NodeBin" "$Root\bin\g0d.mjs" %*
+  "$CmdNode" "$CmdCli" %*
 )
 "@ | Set-Content -Encoding ASCII (Join-Path $OutDir 'g0d.cmd')
 
@@ -91,7 +96,7 @@ if exist "%~dp0runtime\node.exe" (
 if (Test-Path `$RuntimeNode) {
   & `$RuntimeNode (Join-Path `$PSScriptRoot 'runtime\bin\g0d.mjs') @args
 } else {
-  & "$NodeBin" "$Root\bin\g0d.mjs" @args
+  & $PsNode $PsCli @args
 }
 exit `$LASTEXITCODE
 "@ | Set-Content -Encoding UTF8 (Join-Path $OutDir 'g0d.ps1')

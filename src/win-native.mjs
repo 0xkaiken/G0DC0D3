@@ -266,19 +266,19 @@ export function extractNpmCmdJsTarget(cmdPath) {
   }
 }
 
-function quoteCmdExeArg(arg) {
+function quoteWindowsExecutableArg(arg) {
   const s = String(arg ?? '');
   if (s.includes('\0') || s.includes('\r') || s.includes('\n')) {
     throw fault('INVALID_TOOL', 'Windows command argument contains control characters.');
   }
-  // Escape double quotes and wrap in quotes; cmd.exe /d /s /c executes the whole string.
+  // Microsoft C runtime quoting for executable consumers, never cmd.exe.
   return '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
 }
 
 /**
  * Resolve `(binary, args)` into a Windows-safe `spawn()` invocation:
  * - `.exe`/`.com` -> spawn directly
- * - `.cmd`/`.bat` -> unwrap npm JS shims directly to `node.exe`, otherwise `cmd.exe /d /s /c`
+ * - `.cmd`/`.bat` -> unwrap npm JS shims directly to `node.exe`; reject arbitrary batch launch
  * - Extensionless files -> prefer sibling `.exe`/`.cmd`, else inspect `#!` shebang (`node` or Git `sh.exe`)
  * @param {string} binary
  * @param {string[]} [args]
@@ -303,9 +303,7 @@ export function resolveSpawnTarget(binary, args = [], { env = process.env, platf
     if (jsTarget) {
       return { command: process.execPath, args: [jsTarget, ...args] };
     }
-    const comspec = env.ComSpec || env.COMSPEC || path.join(windowsSystem32Dir(env), 'cmd.exe');
-    const cmdLine = '"' + [quoteCmdExeArg(resolved), ...args.map(quoteCmdExeArg)].join(' ') + '"';
-    return { command: comspec, args: ['/d', '/s', '/c', cmdLine], options: { windowsVerbatimArguments: true } };
+    throw fault('WINDOWS_BATCH_UNSUPPORTED', 'Use an executable or recognized npm shim; arbitrary batch scripts cannot safely receive host launch arguments.');
   }
 
   // Extensionless or script path: check sibling .exe / .cmd first (e.g. npm writes both `codex` and `codex.cmd`)
@@ -826,24 +824,25 @@ export function isExecutableSync(filePath) {
  * @param {any} job
  * @param {{ nodePath?: string, cliPath?: string, dataDir?: string }} [opts]
  */
-export function renderWindowsTaskXml(job, { nodePath = process.execPath, cliPath = 'src\\cli.mjs', dataDir = '' } = {}) {
+export function renderWindowsTaskXml(job, { nodePath = process.execPath, cliPath = path.join(THIS_DIR, 'cli.mjs'), dataDir = '' } = {}) {
   const esc = (s) => String(s ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
-  const quoteArg = (a) => `"${String(a).replace(/"/g, '\\"')}"`;
-  const argsList = [cliPath, 'cron', 'run', job.id, '--respect-enabled'];
+  const windowsCli = path.win32.isAbsolute(cliPath) && !cliPath.startsWith('/');
+  const cli = windowsCli ? path.win32.normalize(cliPath) : path.resolve(cliPath);
+  const workingDirectory = (windowsCli ? path.win32 : path).dirname(cli);
+  const argsList = [cli, 'cron', 'run', job.id, '--respect-enabled', '--due-only'];
   if (dataDir) argsList.push('--data', dataDir);
-  if (job.kind === 'once') argsList.push('--due-only');
-  const argsStr = argsList.map(quoteArg).join(' ');
+  const argsStr = argsList.map(quoteWindowsExecutableArg).join(' ');
   const startBoundary = job.kind === 'once' && job.runAt && !Number.isNaN(Date.parse(job.runAt))
-    ? new Date(job.runAt).toISOString().replace(/\.\d{3}Z$/, '')
-    : new Date().toISOString().replace(/\.\d{3}Z$/, '');
+    ? new Date(job.runAt).toISOString().replace(/\.\d{3}Z$/, 'Z')
+    : new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
   const triggerXml = job.kind === 'once'
     ? `    <TimeTrigger>\n      <StartBoundary>${esc(startBoundary)}</StartBoundary>\n      <Enabled>true</Enabled>\n    </TimeTrigger>`
     : `    <TimeTrigger>\n      <Repetition>\n        <Interval>PT1M</Interval>\n        <StopAtDurationEnd>false</StopAtDurationEnd>\n      </Repetition>\n      <StartBoundary>${esc(startBoundary)}</StartBoundary>\n      <Enabled>true</Enabled>\n    </TimeTrigger>`;
-  return `<?xml version="1.0" encoding="UTF-16"?>
+  return `<?xml version="1.0" encoding="UTF-8"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>${esc(`G0DM0D3 scheduled job: ${job.name || job.id}`)}</Description>
@@ -862,6 +861,7 @@ ${triggerXml}
     <Exec>
       <Command>${esc(nodePath)}</Command>
       <Arguments>${esc(argsStr)}</Arguments>
+      <WorkingDirectory>${esc(workingDirectory)}</WorkingDirectory>
     </Exec>
   </Actions>
 </Task>
