@@ -1071,8 +1071,8 @@ export class RuntimeLifecycleMixin {
   previewSchedule(input) { return validateScheduleInput(input); }
   createScheduledJob(input) { return this.cron.createJob(input); }
   updateScheduledJob(id, patch) { return this.cron.updateJob(id, patch); }
-  pauseScheduledJob(id) {
-    const job = this.cron.updateJob(id, { enabled: false });
+  pauseScheduledJob(id, patch = {}) {
+    const job = this.cron.updateJob(id, { ...patch, enabled: false });
     for (const run of this.cron.getRuns(id, 200)) {
       if (run.status !== 'running') continue;
       // Persist the fence before touching the task: creation may still be awaiting
