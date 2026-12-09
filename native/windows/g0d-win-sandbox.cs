@@ -287,6 +287,13 @@ namespace G0DWinSandbox
                 {
                     return RunCheckAcl(args[1]);
                 }
+                if (mode == "--private-file" && args.Length == 2)
+                    return IsPrivatePath(Path.GetFullPath(args[1]), false) ? 0 : 1;
+                if (mode == "--private-directory" && args.Length == 2)
+                {
+                    EnsurePrivateDirectory(Path.GetFullPath(args[1]));
+                    return 0;
+                }
                 if (mode == "--keep-awake" && args.Length >= 2)
                 {
                     return RunKeepAwake(args[1]);
@@ -416,15 +423,10 @@ namespace G0DWinSandbox
                     "G0DM0D3");
             }
             string vaultDir = Path.Combine(Path.GetFullPath(dataDir), ".vault");
-            if (Directory.Exists(vaultDir) && IsReparsePoint(vaultDir)) return 1;
-            if (!Directory.Exists(vaultDir))
-            {
-                Directory.CreateDirectory(vaultDir);
-            }
-            HardenOwnerOnlyDirectory(vaultDir);
+            EnsurePrivateDirectory(vaultDir);
 
             string recordPath = Path.Combine(vaultDir, account + ".dpapi");
-            if (File.Exists(recordPath) && IsReparsePoint(recordPath)) return 1;
+            if (File.Exists(recordPath) && !IsPrivatePath(recordPath, false)) return 1;
             byte[] entropy = Encoding.UTF8.GetBytes("local.g0dc0d3.dpapi.v1:" + account);
 
             if (operation == "read")
@@ -465,10 +467,10 @@ namespace G0DWinSandbox
                         fs.Write(encrypted, 0, encrypted.Length);
                         fs.Flush(true);
                     }
-                    HardenOwnerOnlyFile(tmpPath);
+                    if (!IsPrivatePath(tmpPath, false)) return 1;
                     if (File.Exists(recordPath))
                     {
-                        if (IsReparsePoint(recordPath)) return 1;
+                        if (!IsPrivatePath(recordPath, false)) return 1;
                         File.Replace(tmpPath, recordPath, null, true);
                     }
                     else
@@ -486,7 +488,7 @@ namespace G0DWinSandbox
             {
                 if (File.Exists(recordPath))
                 {
-                    if (IsReparsePoint(recordPath)) return 1;
+                    if (!IsPrivatePath(recordPath, false)) return 1;
                     File.Delete(recordPath);
                 }
                 return 0;
@@ -494,44 +496,56 @@ namespace G0DWinSandbox
             return 2;
         }
 
-        private static void HardenOwnerOnlyDirectory(string dirPath)
+        private static bool HasSafeAncestors(string path)
         {
-            try
+            string parent = Path.GetDirectoryName(path);
+            while (!string.IsNullOrEmpty(parent))
             {
-                var me = WindowsIdentity.GetCurrent().User;
-                var sys = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-                var ds = Directory.GetAccessControl(dirPath);
-                ds.SetAccessRuleProtection(true, false);
-                foreach (FileSystemAccessRule r in ds.GetAccessRules(true, false, typeof(SecurityIdentifier)))
-                {
-                    ds.RemoveAccessRuleSpecific(r);
-                }
-                ds.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                ds.AddAccessRule(new FileSystemAccessRule(sys, FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                Directory.SetAccessControl(dirPath, ds);
+                if (!Directory.Exists(parent) || (File.GetAttributes(parent) & FileAttributes.ReparsePoint) != 0) return false;
+                parent = Path.GetDirectoryName(parent);
             }
-            catch { }
+            return true;
         }
 
-        private static void HardenOwnerOnlyFile(string filePath)
+        private static bool IsPrivatePath(string path, bool directory)
         {
-            try
+            if (!HasSafeAncestors(path)) return false;
+            var attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReparsePoint) != 0 || ((attrs & FileAttributes.Directory) != 0) != directory)
+                return false;
+            FileSystemSecurity security = directory
+                ? (FileSystemSecurity)Directory.GetAccessControl(path) : File.GetAccessControl(path);
+            var me = WindowsIdentity.GetCurrent().User;
+            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            if (!me.Equals(security.GetOwner(typeof(SecurityIdentifier)))) return false;
+            bool ownerHasAccess = false;
+            foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            {
+                if (rule.AccessControlType != AccessControlType.Allow) continue;
+                if (me.Equals(rule.IdentityReference)) ownerHasAccess = true;
+                else if (!system.Equals(rule.IdentityReference)) return false;
+            }
+            return ownerHasAccess;
+        }
+
+        private static void EnsurePrivateDirectory(string path)
+        {
+            if (!HasSafeAncestors(path)) throw new IOException("Unsafe private directory ancestors.");
+            if (!Directory.Exists(path))
             {
                 var me = WindowsIdentity.GetCurrent().User;
-                var sys = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-                var fs = File.GetAccessControl(filePath);
-                fs.SetAccessRuleProtection(true, false);
-                foreach (FileSystemAccessRule r in fs.GetAccessRules(true, false, typeof(SecurityIdentifier)))
-                {
-                    fs.RemoveAccessRuleSpecific(r);
-                }
-                fs.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.FullControl, AccessControlType.Allow));
-                fs.AddAccessRule(new FileSystemAccessRule(sys, FileSystemRights.FullControl, AccessControlType.Allow));
-                File.SetAccessControl(filePath, fs);
+                var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                var security = new DirectorySecurity();
+                security.SetOwner(me);
+                security.SetAccessRuleProtection(true, false);
+                var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+                security.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.FullControl,
+                    inherit, PropagationFlags.None, AccessControlType.Allow));
+                security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl,
+                    inherit, PropagationFlags.None, AccessControlType.Allow));
+                Directory.CreateDirectory(path, security);
             }
-            catch { }
+            if (!IsPrivatePath(path, true)) throw new IOException("Unsafe private directory permissions.");
         }
 
         // --- Mode 4: Win32 AppContainer + JobObject Sandbox Runner ---
@@ -539,8 +553,6 @@ namespace G0DWinSandbox
         {
             public string Path;
             public bool IsDir;
-            public bool WasProtected;
-            public string ParentDir;
         }
 
         private static List<string> ReadStringList(IDictionary<string, object> dict, string key)
@@ -697,110 +709,55 @@ namespace G0DWinSandbox
             catch { }
         }
 
-        private static ProtectedEntryState ApplyProtectedOverride(string targetPath, SecurityIdentifier acSid, bool allowReadOnly)
+        // Only modify ACEs for this run's unique AppContainer SID. Never rewrite
+        // inheritance or remove existing ALL APPLICATION PACKAGES ACEs.
+        private static void ApplyProtectedOverride(string targetPath, SecurityIdentifier acSid,
+            bool allowReadOnly, List<ProtectedEntryState> touched)
         {
-            if (IsReparsePoint(targetPath)) return null;
+            if (IsReparsePoint(targetPath)) throw new IOException("Reparse point in protected metadata.");
             bool isDir = Directory.Exists(targetPath);
-            bool isFile = !isDir && File.Exists(targetPath);
-            if (!isDir && !isFile) return null;
+            if (!isDir && !File.Exists(targetPath)) throw new IOException("Protected metadata path is unavailable.");
+            var deny = allowReadOnly
+                ? FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+                    FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership
+                : FileSystemRights.FullControl;
+            touched.Add(new ProtectedEntryState { Path = targetPath, IsDir = isDir });
+            if (isDir)
+            {
+                var security = Directory.GetAccessControl(targetPath);
+                security.AddAccessRule(new FileSystemAccessRule(acSid, deny,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Deny));
+                Directory.SetAccessControl(targetPath, security);
+                // An inherited deny alone does not override explicit descendant
+                // allows, nor cover descendants with inheritance disabled.
+                foreach (string child in Directory.EnumerateFileSystemEntries(targetPath))
+                    ApplyProtectedOverride(child, acSid, allowReadOnly, touched);
+            }
+            else
+            {
+                var security = File.GetAccessControl(targetPath);
+                security.AddAccessRule(new FileSystemAccessRule(acSid, deny, AccessControlType.Deny));
+                File.SetAccessControl(targetPath, security);
+            }
+        }
+
+        private static Mutex LockSandboxAcls()
+        {
+            var mutex = new Mutex(false, @"Local\G0DM0D3_SandboxAcl_v1");
             try
             {
-                bool wasProtected;
-                if (isDir)
+                try
                 {
-                    var ds = Directory.GetAccessControl(targetPath);
-                    wasProtected = ds.AreAccessRulesProtected;
-                    ds.SetAccessRuleProtection(true, true);
-                    Directory.SetAccessControl(targetPath, ds);
-                    ds = Directory.GetAccessControl(targetPath);
-                    ds.PurgeAccessRules(acSid);
-                    ds.PurgeAccessRules(AllAppPackagesSid);
-                    if (allowReadOnly)
-                    {
-                        ds.AddAccessRule(new FileSystemAccessRule(
-                            acSid,
-                            FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize,
-                            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                            PropagationFlags.None,
-                            AccessControlType.Allow));
-                    }
-                    Directory.SetAccessControl(targetPath, ds);
+                    if (!mutex.WaitOne(30000)) throw new IOException("Windows sandbox ACL coordination timed out.");
                 }
-                else
-                {
-                    var fs = File.GetAccessControl(targetPath);
-                    wasProtected = fs.AreAccessRulesProtected;
-                    fs.SetAccessRuleProtection(true, true);
-                    File.SetAccessControl(targetPath, fs);
-                    fs = File.GetAccessControl(targetPath);
-                    fs.PurgeAccessRules(acSid);
-                    fs.PurgeAccessRules(AllAppPackagesSid);
-                    if (allowReadOnly)
-                    {
-                        fs.AddAccessRule(new FileSystemAccessRule(
-                            acSid,
-                            FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize,
-                            AccessControlType.Allow));
-                    }
-                    File.SetAccessControl(targetPath, fs);
-                }
-                return new ProtectedEntryState
-                {
-                    Path = targetPath,
-                    IsDir = isDir,
-                    WasProtected = wasProtected,
-                    ParentDir = Path.GetDirectoryName(targetPath)
-                };
+                catch (AbandonedMutexException) { }
+                return mutex;
             }
             catch
             {
-                return null;
+                mutex.Dispose();
+                throw;
             }
-        }
-
-        private static bool HasOtherAppContainerSids(string dirPath)
-        {
-            if (string.IsNullOrEmpty(dirPath) || !Directory.Exists(dirPath)) return false;
-            try
-            {
-                var ds = Directory.GetAccessControl(dirPath);
-                foreach (FileSystemAccessRule r in ds.GetAccessRules(true, false, typeof(SecurityIdentifier)))
-                {
-                    var s = r.IdentityReference as SecurityIdentifier;
-                    if (s != null && s.Value.StartsWith("S-1-15-2-", StringComparison.Ordinal) && s != AllAppPackagesSid)
-                    {
-                        return true;
-                    }
-                }
-            }
-            catch { }
-            return false;
-        }
-
-        private static void RestoreProtectedOverride(ProtectedEntryState state, SecurityIdentifier acSid)
-        {
-            if (state == null || IsReparsePoint(state.Path)) return;
-            try
-            {
-                bool restoreInherit = !state.WasProtected && !HasOtherAppContainerSids(state.ParentDir);
-                if (state.IsDir)
-                {
-                    if (!Directory.Exists(state.Path)) return;
-                    var ds = Directory.GetAccessControl(state.Path);
-                    ds.PurgeAccessRules(acSid);
-                    if (restoreInherit) ds.SetAccessRuleProtection(false, false);
-                    Directory.SetAccessControl(state.Path, ds);
-                }
-                else
-                {
-                    if (!File.Exists(state.Path)) return;
-                    var fs = File.GetAccessControl(state.Path);
-                    fs.PurgeAccessRules(acSid);
-                    if (restoreInherit) fs.SetAccessRuleProtection(false, false);
-                    File.SetAccessControl(state.Path, fs);
-                }
-            }
-            catch { }
         }
 
         private static bool ModifyLoopbackExemption(IntPtr sid, bool add)
@@ -995,24 +952,28 @@ namespace G0DWinSandbox
                 LocalFree(sidStrPtr);
                 var acSid = new SecurityIdentifier(sidStr);
 
+                using (var aclLock = LockSandboxAcls())
+                {
+                try
+                {
                 // 1. Create protected placeholders for non-existent .git/.g0dc0d3/.claude/.opencode
                 foreach (string ph in placeholderDirs)
                 {
-                    if (string.IsNullOrEmpty(ph) || Directory.Exists(ph) || File.Exists(ph)) continue;
-                    try
+                    if (string.IsNullOrEmpty(ph)) continue;
+                    if (!Directory.Exists(ph) && !File.Exists(ph))
                     {
                         Directory.CreateDirectory(ph);
                         createdPlaceholders.Add(ph);
-                        if (!denyDirs.Contains(ph)) denyDirs.Add(ph);
                     }
-                    catch { }
+                    if (!denyDirs.Contains(ph)) denyDirs.Add(ph);
                 }
 
                 // 2. Grant scoped read-write and read-only NTFS ACLs for this ephemeral AppContainer SID
                 foreach (string d in rwDirs)
                 {
-                    if (AddAclRule(d, true, acSid, FileSystemRights.Modify | FileSystemRights.Synchronize))
-                        grantedDirs.Add(d);
+                    grantedDirs.Add(d);
+                    if (!AddAclRule(d, true, acSid, FileSystemRights.Modify | FileSystemRights.Synchronize))
+                        throw new IOException("Could not grant required Windows sandbox write access.");
                 }
                 foreach (string d in roDirs)
                 {
@@ -1028,20 +989,11 @@ namespace G0DWinSandbox
                 }
 
                 // 3. Apply Protected DACL overrides on .git / .g0dc0d3 (deny all) and .claude / .opencode (read-only)
-                foreach (string d in denyDirs)
-                {
-                    var st = ApplyProtectedOverride(d, acSid, false);
-                    if (st != null) protectedStates.Add(st);
+                foreach (string d in denyDirs) ApplyProtectedOverride(d, acSid, false, protectedStates);
+                foreach (string f in denyFiles) ApplyProtectedOverride(f, acSid, false, protectedStates);
+                foreach (string d in readOnlyOverrideDirs) ApplyProtectedOverride(d, acSid, true, protectedStates);
                 }
-                foreach (string f in denyFiles)
-                {
-                    var st = ApplyProtectedOverride(f, acSid, false);
-                    if (st != null) protectedStates.Add(st);
-                }
-                foreach (string d in readOnlyOverrideDirs)
-                {
-                    var st = ApplyProtectedOverride(d, acSid, true);
-                    if (st != null) protectedStates.Add(st);
+                finally { aclLock.ReleaseMutex(); }
                 }
 
                 // 4. Configure WFP network capabilities + optional loopback exemption
@@ -1356,10 +1308,16 @@ namespace G0DWinSandbox
                         LocalFree(sidStrPtr);
                         var acSid = new SecurityIdentifier(sidStr);
 
-                        // Remove parent workspace/dir/file ACL grants first so HasOtherAppContainerSids is accurate.
-                        foreach (string d in grantedDirs) RemoveAclRule(d, true, acSid);
-                        foreach (string f in grantedFiles) RemoveAclRule(f, false, acSid);
-                        foreach (var st in protectedStates) RestoreProtectedOverride(st, acSid);
+                        using (var aclLock = LockSandboxAcls())
+                        {
+                            try
+                            {
+                                foreach (string d in grantedDirs) RemoveAclRule(d, true, acSid);
+                                foreach (string f in grantedFiles) RemoveAclRule(f, false, acSid);
+                                foreach (var st in protectedStates) RemoveAclRule(st.Path, st.IsDir, acSid);
+                            }
+                            finally { aclLock.ReleaseMutex(); }
+                        }
                     }
                 }
                 catch { }

@@ -1,6 +1,7 @@
 import { promises as fs, constants } from 'node:fs';
 import path from 'node:path';
 import { HttpProvider } from './providers.mjs';
+import { checkWindowsPrivatePath } from './win-native.mjs';
 
 const profiles = Object.freeze({
   venice: { endpoint: 'https://api.venice.ai/api/v1', keyName: 'VENICE_API_KEY', label: 'Venice' },
@@ -16,6 +17,7 @@ async function privateFile(filename, limit, exactMode) {
   if (isWin) {
     const lst = await fs.lstat(filename);
     if (!lst.isFile() || lst.isSymbolicLink()) throw invalid();
+    await checkWindowsPrivatePath(filename).catch(() => { throw invalid(); });
   }
   const handle = await fs.open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
   try {

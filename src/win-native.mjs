@@ -408,6 +408,15 @@ export function resolveGitBinary(env = process.env, platform = process.platform)
   return null;
 }
 
+// Native NTFS access checks; this invocation passes only the path, never credentials.
+export async function checkWindowsPrivatePath(filename, { directory = false } = {}) {
+  if (process.platform !== 'win32') return;
+  if (!path.isAbsolute(filename)) throw fault('WINDOWS_ACL_UNSAFE', 'An absolute private path is required.');
+  const helper = await ensureWinSandboxHelper();
+  await new Promise((resolve, reject) => execFile(helper, [directory ? '--private-directory' : '--private-file', filename],
+    { timeout: 5000, windowsHide: true }, err => err ? reject(fault('WINDOWS_ACL_UNSAFE', 'Windows private path permissions could not be verified.')) : resolve(undefined)));
+}
+
 export function nullDevicePath(platform = process.platform) {
   return platform === 'win32' ? 'NUL' : '/dev/null';
 }

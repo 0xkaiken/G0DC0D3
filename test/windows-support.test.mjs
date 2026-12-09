@@ -197,6 +197,9 @@ test('Windows AppContainer blocks .git/.g0dc0d3/sibling/network and allows read-
     "assert.equal(JSON.parse(fs.readFileSync('.claude/settings.json', 'utf8')).ok, true);",
     "assert.throws(() => fs.writeFileSync('.claude/pwn.txt', 'x'), denied);",
     "fs.writeFileSync('out.txt', 'ok-from-appcontainer');",
+    `fetch(${JSON.stringify(url)}, { signal: AbortSignal.timeout(2000) }).then(() => {`,
+    "  process.exitCode = 1; console.error('Unexpected sandbox network access');",
+    "}, () => console.log('network blocked'));",
   ].join('\n'));
 
   const res = await runCommand(
@@ -207,6 +210,7 @@ test('Windows AppContainer blocks .git/.g0dc0d3/sibling/network and allows read-
   assert.equal(res.executionBoundary, 'windows-appcontainer');
   assert.equal(res.lifecycleBoundary, 'windows-job-object-kill-on-close');
   assert.equal(await readFile(path.join(ws, 'out.txt'), 'utf8'), 'ok-from-appcontainer');
+  assert.match(res.stdout, /network blocked/);
   assert.equal(hits, 0);
 
   // Also test read-only worker stdin round-trip and browser discovery on Windows
@@ -217,10 +221,12 @@ test('Windows AppContainer blocks .git/.g0dc0d3/sibling/network and allows read-
   assert.equal(wRes.stdout, 'WIN-NATIVE');
 
   // Verify ProcessDaemonPool runs and cleans up on Windows with loopback allowed
+  await writeFile(path.join(ws, 'daemon.cjs'), `const server = require('node:http').createServer((_req, res) => res.end('sandbox-daemon'));
+server.listen(0, '127.0.0.1', () => console.log('DAEMON_READY:' + server.address().port));`);
   const daemonTask = { id: 'task-win-daemon', workspace: ws, execution: { enabled: true, network: false } };
   const started = await pool.start(
     daemonTask,
-    { command: 'node -e "console.log(\'DAEMON_READY\'); setTimeout(() => {}, 10000)"', waitMs: 500 }
+    { command: 'node daemon.cjs', waitMs: 500 }
   );
   assert.equal(started.ok, true, JSON.stringify(started));
   assert.equal(started.running, true);
@@ -232,7 +238,10 @@ test('Windows AppContainer blocks .git/.g0dc0d3/sibling/network and allows read-
     logs = pool.logs('task-win-daemon', { processId: started.processId });
   }
   assert.equal(logs.ok, true);
-  assert.match(logs.stdout, /DAEMON_READY/);
+  const daemonPort = /DAEMON_READY:(\d+)/.exec(logs.stdout)?.[1];
+  assert.ok(daemonPort, 'expected a live loopback listener');
+  const response = await fetch(`http://127.0.0.1:${daemonPort}`, { signal: AbortSignal.timeout(3000) });
+  assert.equal(await response.text(), 'sandbox-daemon');
   const stopped = await pool.stop('task-win-daemon', { processId: started.processId });
   assert.equal(stopped.stopped, true);
 

@@ -295,6 +295,20 @@ export function resolveMcpSpawnCommand(command, args, localOnly, opts = {}) {
     const sysDrive = process.env.SystemDrive || 'C:';
     const neutralDir = rwDirs[0] || roDirs[0] || path.dirname(rawExe);
     const baseEnv = opts.env || buildMcpEnv();
+    const denyDirs = [], denyFiles = [], readOnlyOverrideDirs = [], placeholderDirs = [];
+    for (const root of new Set([...rwDirs, ...roDirs])) {
+      for (const name of ['.git', '.g0dc0d3', '.claude', '.opencode']) {
+        const candidate = path.join(root, name);
+        try {
+          const st = lstatSync(candidate);
+          if (!st.isSymbolicLink() && (name === '.claude' || name === '.opencode')) readOnlyOverrideDirs.push(candidate);
+          else (st.isDirectory() ? denyDirs : denyFiles).push(candidate);
+        } catch (err) {
+          if (err?.code !== 'ENOENT') throw err;
+          if (rwDirs.includes(root)) placeholderDirs.push(candidate);
+        }
+      }
+    }
     const manifest = buildWindowsSandboxManifest({
       exe: rawExe,
       args: finalArgs,
@@ -303,6 +317,10 @@ export function resolveMcpSpawnCommand(command, args, localOnly, opts = {}) {
       extraReadOnlyRoots: roDirs,
       extraReadWriteRoots: rwDirs,
       roFiles,
+      denyDirs,
+      denyFiles,
+      readOnlyOverrideDirs,
+      placeholderDirs,
       env: {
         SystemRoot: sysRoot,
         WINDIR: sysRoot,
@@ -768,10 +786,10 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
  * @param {McpServerConfig} server
  * @param {string} toolName
  * @param {Record<string, any>} [toolArgs]
- * @param {{ timeoutMs?: number, signal?: AbortSignal | null, privacy?: any, writablePaths?: string[] }} [opts]
+ * @param {{ timeoutMs?: number, signal?: AbortSignal | null, privacy?: any, writablePaths?: string[], readablePaths?: string[] }} [opts]
  * @returns {Promise<{ ok: boolean, content?: string, isError?: boolean, error?: { code: string, message: string } }>}
  */
-export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeoutMs = 15000, signal = null, privacy = null, writablePaths = [] } = {}) {
+export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeoutMs = 15000, signal = null, privacy = null, writablePaths = [], readablePaths = [] } = {}) {
   const baseCmd = normalizeBaseCommand(server?.command || '');
   if (!baseCmd || !ALLOWED_COMMANDS.has(baseCmd)) {
     return { ok: false, error: { code: 'MCP_INVALID_COMMAND', message: `Unsupported MCP command "${baseCmd || server?.command}".` } };
@@ -787,7 +805,7 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
   }
   const mcpEnv = buildMcpEnv(server.env);
   /** @type {Record<string, any>} */
-  const winOpts = { writablePaths, env: mcpEnv };
+  const winOpts = { writablePaths, readablePaths, env: mcpEnv };
   if (process.platform === 'win32' && privacy?.localOnly) {
     try {
       const helper = await ensureWinSandboxHelper();

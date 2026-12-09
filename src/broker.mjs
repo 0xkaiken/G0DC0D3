@@ -13,6 +13,7 @@ import {
   parseExtraDirRef,
   parseArtifactsRef,
   verifyDirectoryIdentity,
+  revalidateTaskSandboxRoots,
   classifyBoundaryError,
 } from './workspace-grants.mjs';
 import {
@@ -1246,16 +1247,25 @@ export class Broker {
         }
         operation.status = 'dispatching';
         this.store.putOperation(operation);
-        const mcpWritablePaths = [];
-        if (task?.workspace && task.workspaceMode !== 'live_ro') mcpWritablePaths.push(task.workspace);
-        for (const grant of Array.isArray(task?.extraDirectories) ? task.extraDirectories : []) {
-          if (grant?.path && grant.access === 'rw') mcpWritablePaths.push(grant.path);
+        let mcpWritablePaths = [];
+        let mcpReadablePaths = [];
+        if (process.platform === 'win32' && outbound?.privacy?.localOnly) {
+          const { root } = await resolveTaskTargetRoot(task, '');
+          const grants = await revalidateTaskSandboxRoots(task);
+          mcpWritablePaths = [...(grants.workspaceReadOnly ? [] : [root]), ...grants.extraReadWriteDirs];
+          mcpReadablePaths = [...(grants.workspaceReadOnly ? [root] : []), ...grants.extraReadOnlyDirs];
+        } else {
+          if (task?.workspace && task.workspaceMode !== 'live_ro') mcpWritablePaths.push(task.workspace);
+          for (const grant of Array.isArray(task?.extraDirectories) ? task.extraDirectories : []) {
+            if (grant?.path && grant.access === 'rw') mcpWritablePaths.push(grant.path);
+          }
         }
         const callRes = await callMcpServerTool(srv, call.args.tool, call.args.arguments || {}, {
           timeoutMs: call.args.timeoutMs || 15000,
           signal,
           privacy: outbound?.privacy || null,
           writablePaths: mcpWritablePaths,
+          readablePaths: mcpReadablePaths,
         });
         if (!callRes.ok) {
           throw error(callRes.error?.code || 'MCP_TOOL_ERROR', callRes.error?.message || 'MCP tool call failed.');
