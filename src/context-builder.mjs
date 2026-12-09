@@ -295,6 +295,8 @@ export function compactToolResultObject(toolName, result) {
       clone.truncated = true;
     }
     if (Array.isArray(clone.elements) && clone.elements.length > 45) {
+      clone.elementCount = Math.max(clone.elementCount || 0, clone.elements.length);
+      clone.elementsTruncated = true;
       clone.elements = clone.elements.slice(0, 45);
     }
     if (Array.isArray(clone.consoleErrors) && clone.consoleErrors.length > 15) {
@@ -309,9 +311,29 @@ export function compactToolResultObject(toolName, result) {
       clone.truncated = true;
     }
   }
-  if (Array.isArray(clone.elements) && clone.elements.length > 30) clone.elements = clone.elements.slice(0, 30);
+  if (Array.isArray(clone.elements) && clone.elements.length > 30) {
+    clone.elementCount = Math.max(clone.elementCount || 0, clone.elements.length);
+    clone.elementsTruncated = true;
+    clone.elements = clone.elements.slice(0, 30);
+  }
   if (Array.isArray(clone.matches) && clone.matches.length > 40) clone.matches = clone.matches.slice(0, 40);
   if (Array.isArray(clone.results) && clone.results.length > 10) clone.results = clone.results.slice(0, 10);
+  if (toolName?.startsWith('browser.') && Array.isArray(clone.elements)) {
+    // Keep refs and outcome metadata structured even when individual controls
+    // have long labels/options. Account for the actual serialized budget.
+    let used = JSON.stringify({ ...clone, elements: [] }).length;
+    const bounded = [];
+    for (const element of clone.elements) {
+      const cost = JSON.stringify(element).length + (bounded.length ? 1 : 0);
+      if (used + cost > limit) break;
+      bounded.push(element); used += cost;
+    }
+    if (bounded.length < clone.elements.length) {
+      clone.elementCount = Math.max(clone.elementCount || 0, clone.elements.length);
+      clone.elementsTruncated = true;
+      clone.elements = bounded;
+    }
+  }
   if (JSON.stringify(clone).length <= limit) return clone;
   return '[tool result truncated from ' + raw.length + ' chars]';
 }

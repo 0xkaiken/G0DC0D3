@@ -1249,6 +1249,7 @@ export class Broker {
           tool: call.args.tool,
           content: callRes.content || '',
           isError: Boolean(callRes.isError),
+          truncated: Boolean(callRes.truncated),
           untrustedExternalContent: true,
         };
       } else if (call.name === 'git.commit') {
@@ -1582,7 +1583,7 @@ export class Broker {
       const uncertain = operation.effectObserved || operation.status === 'dispatching' && !preDispatchFailure && !cause.noEffect || (call.name === 'process.run' || operation.customCommands) && operation.status === 'effect_recorded';
       const boundaryCategory = classifyBoundaryError(cause);
       operation.status = uncertain ? 'outcome_unknown' : 'failed';
-      operation.result = { ok: false, error: { code: cause.code || 'TOOL_ERROR', message: cause.message, ...(boundaryCategory ? { boundaryCategory } : {}) } };
+      operation.result = { ok: false, error: { code: cause.code || 'TOOL_ERROR', message: cause.message, ...(cause.actionDispatched === true ? { actionDispatched: true } : {}), ...(boundaryCategory ? { boundaryCategory } : {}) } };
       operation.finishedAt = new Date().toISOString();
       this.store.putOperation(operation, 'tool.completed', { operationId: id, name: operation.name, status: operation.status, result: operation.result });
       if (cause.code === 'STALE_RUN' || uncertain || cause.simulateCrash) throw cause;

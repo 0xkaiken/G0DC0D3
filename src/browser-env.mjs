@@ -822,9 +822,9 @@ class CdpSession {
     };
   }
 
-  async snapshot({ maxChars = 8000 } = {}) {
+  async snapshot({ maxChars = 8000, ref, selector } = {}) {
     const limit = Math.max(500, Math.min(24000, Number(maxChars) || 8000));
-    const snapshotArgs = JSON.stringify({ maxChars: limit, namespace: this.refNamespace, sequence: ++this.snapshotSequence });
+    const snapshotArgs = JSON.stringify({ maxChars: limit, namespace: this.refNamespace, sequence: ++this.snapshotSequence, ref, selector });
     let evaluated;
     try {
       evaluated = await this.send('Runtime.evaluate', {
@@ -844,6 +844,7 @@ class CdpSession {
       throw fault('BROWSER_SNAPSHOT_ERROR', String(evaluated.exceptionDetails.exception?.description || evaluated.exceptionDetails.text || 'Snapshot evaluation failed').slice(0, 600));
     }
     const val = evaluated?.result?.value || { url: this.lastUrl, title: this.lastTitle, viewport: this.viewport, text: '', truncated: false, elements: [] };
+    if (val.error) throw fault(val.error, val.message || 'Snapshot scope is unavailable.');
     this.lastUrl = val.url || this.lastUrl;
     this.lastTitle = val.title || this.lastTitle;
     return {
@@ -929,27 +930,48 @@ class CdpSession {
       this.explicitLoopbackNavPending = false;
       throw blocked;
     }
-    const snap = await this.snapshot();
-    // Guard against HTTP 302 redirects landing on private LAN, cloud metadata, or external origins in Local-Only mode.
-    if (snap.url && snap.url !== 'about:blank') {
-      try {
-        await assertBrowserUrlDnsAllowed(snap.url, outboundOpts);
-        this.topLevelIsLoopback = isLoopbackHost(new URL(snap.url).hostname);
-      } catch (err) {
-        this.topLevelIsLoopback = false;
-        this.explicitLoopbackNavPending = false;
-        await this.send('Page.navigate', { url: 'about:blank' }, 5000).catch(() => {});
-        throw err;
-      }
-    } else {
-      this.topLevelIsLoopback = false;
-      this.explicitLoopbackNavPending = false;
-    }
-    this.explicitLoopbackNavPending = false;
-    const shot = await this.captureScreenshot();
+    const snap = await this.observeAfterAction(outboundOpts, assertActive);
     this.lastAction = { action: 'navigate', label: snap.title || snap.url, x: null, y: null, url: snap.url, title: snap.title, time: Date.now() };
     this._emit({ type: 'browser.activity', active: true, ...this.lastAction });
-    return { ok: true, ...snap, screenshotUrl: shot.screenshotUrl, screenshotBytes: shot.bytes };
+    return { ok: true, ...snap };
+  }
+
+  async observeAfterAction(outboundOpts, assertActive) {
+    try {
+      const snap = await this.snapshot();
+      // Preserve the post-navigation policy check independently of screenshot success.
+      if (snap.url && snap.url !== 'about:blank') {
+        try {
+          await assertBrowserUrlDnsAllowed(snap.url, outboundOpts);
+          this.topLevelIsLoopback = isLoopbackHost(new URL(snap.url).hostname);
+        } catch (err) {
+          this.topLevelIsLoopback = false;
+          await this.send('Page.navigate', { url: 'about:blank' }, 5000).catch(() => {});
+          throw err;
+        }
+      } else this.topLevelIsLoopback = false;
+      this.explicitLoopbackNavPending = false;
+      assertActive();
+      let image;
+      try {
+        const shot = await this.captureScreenshot();
+        if (!shot.bytes) throw fault('BROWSER_EMPTY_SCREENSHOT', 'Browser returned an empty screenshot.');
+        image = { screenshotUrl: shot.screenshotUrl, screenshotBytes: shot.bytes };
+      } catch (err) {
+        assertActive();
+        if (this.closed || this.disconnected) throw err;
+        image = { screenshotBytes: 0, observationWarning: {
+          code: err.code || 'BROWSER_SCREENSHOT_ERROR',
+          message: 'Page state was read, but the screenshot failed. Request browser.screenshot to refresh the image; do not repeat the action just to obtain an image.',
+        } };
+      }
+      return { ...snap, actionDispatched: true, ...image };
+    } catch (err) {
+      // A lost observation is not evidence that the input had no effect.
+      err.actionDispatched = true;
+      err.message = `The action was dispatched; inspect current state before retrying. ${err.message}`;
+      throw err;
+    } finally { this.explicitLoopbackNavPending = false; }
   }
 
   async act(args, outboundOpts, { assertActive = () => {} } = {}) {
@@ -1099,26 +1121,10 @@ class CdpSession {
       await this.send('Page.navigate', { url: 'about:blank' }, 5000).catch(() => {});
       throw blocked;
     }
-    const snap = await this.snapshot();
-    if (snap.url && snap.url !== 'about:blank') {
-      try {
-        await assertBrowserUrlDnsAllowed(snap.url, outboundOpts);
-        this.topLevelIsLoopback = isLoopbackHost(new URL(snap.url).hostname);
-      } catch (err) {
-        this.topLevelIsLoopback = false;
-        this.explicitLoopbackNavPending = false;
-        await this.send('Page.navigate', { url: 'about:blank' }, 5000).catch(() => {});
-        throw err;
-      }
-    } else {
-      this.topLevelIsLoopback = false;
-      this.explicitLoopbackNavPending = false;
-    }
-    this.explicitLoopbackNavPending = false;
-    const shot = await this.captureScreenshot();
+    const snap = await this.observeAfterAction(outboundOpts, assertActive);
     this.lastAction = { action, label: actLabel, x: actPt?.x ?? null, y: actPt?.y ?? null, url: snap.url, title: snap.title, time: Date.now() };
     this._emit({ type: 'browser.activity', active: true, ...this.lastAction });
-    return { ok: true, action, ...snap, screenshotUrl: shot.screenshotUrl, screenshotBytes: shot.bytes };
+    return { ok: true, action, ...snap };
   }
 
   async evaluate({ expression }, outboundOpts = null) {

@@ -4,6 +4,7 @@ import os from 'node:os';
 import { withTaskProcess, shellQuote } from './runner.mjs';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { promises as fs, lstatSync, readFileSync } from 'node:fs';
 
 /**
@@ -501,6 +502,7 @@ export async function probeMcpServer(server, timeoutMs = 15000, { privacy = null
   return withMcpProcess(server, { privacy, task, signal, timeoutMs, discovery: true }, (executable, args, options) => new Promise((resolve) => {
     let settled = false;
     let buffer = '';
+    const decoder = new StringDecoder('utf8');
     /** @type {any} */
     let serverInfo = null;
     /** @type {string[]} */
@@ -568,7 +570,7 @@ export async function probeMcpServer(server, timeoutMs = 15000, { privacy = null
       } catch {}
     };
     child.stdout?.on('data', (chunk) => {
-      buffer += chunk.toString('utf8');
+      buffer += decoder.write(chunk);
       if (buffer.length > MAX_MCP_STDOUT_BUF) {
         finish({ ok: false, serverInfo, toolCount: tools.length, tools, toolSchemas, error: 'MCP server exceeded stdout buffer limit.' });
         return;
@@ -578,6 +580,7 @@ export async function probeMcpServer(server, timeoutMs = 15000, { privacy = null
       for (const line of lines) handleLine(line);
     });
     child.on('close', (code) => {
+      buffer += decoder.end();
       if (buffer.trim()) {
         const tail = buffer;
         buffer = '';
@@ -611,7 +614,7 @@ export async function probeMcpServer(server, timeoutMs = 15000, { privacy = null
  * @param {string} toolName
  * @param {Record<string, any>} [toolArgs]
  * @param {{ timeoutMs?: number, signal?: AbortSignal | null, privacy?: any, writablePaths?: string[], task?: any }} [opts]
- * @returns {Promise<{ ok: boolean, content?: string, isError?: boolean, error?: { code: string, message: string } }>}
+ * @returns {Promise<{ ok: boolean, content?: string, isError?: boolean, truncated?: boolean, error?: { code: string, message: string } }>}
  */
 export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeoutMs = 15000, signal = null, privacy = null, writablePaths = [], task = null } = {}) {
   const baseCmd = path.basename(String(server?.command || ''));
@@ -630,6 +633,7 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
   return withMcpProcess(server, { privacy, task, signal, timeoutMs, writablePaths }, (executable, args, options) => new Promise((resolve) => {
     let settled = false;
     let buffer = '';
+    const decoder = new StringDecoder('utf8');
     let child;
     try {
       child = spawn(executable, args, {
@@ -664,7 +668,7 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
       finish({ ok: false, error: { code: 'MCP_SPAWN_ERROR', message: err.message } });
     });
     child.stdout?.on('data', (chunk) => {
-      buffer += chunk.toString('utf8');
+      buffer += decoder.write(chunk);
       if (buffer.length > MAX_MCP_STDOUT_BUF) {
         finish({ ok: false, error: { code: 'MCP_STDOUT_OVERFLOW', message: 'MCP server exceeded stdout buffer limit.' } });
         return;
@@ -699,7 +703,7 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
                 ? res.content.map((/** @type {any} */ c) => typeof c?.text === 'string' ? c.text : JSON.stringify(c)).join('\n')
                 : (typeof res === 'string' ? res : JSON.stringify(res));
               const bounded = String(parts || '').slice(0, 24000);
-              finish({ ok: true, content: bounded, isError: Boolean(res.isError) });
+              finish({ ok: true, content: bounded, isError: Boolean(res.isError), truncated: String(parts || '').length > bounded.length });
             }
           }
         } catch {}
@@ -707,6 +711,7 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
       for (const line of lines) processLine(line);
     });
     child.on('close', (code) => {
+      buffer += decoder.end();
       if (!settled && buffer.trim().startsWith('{')) {
         try {
           const msg = JSON.parse(buffer.trim());
@@ -717,7 +722,7 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
               const parts = Array.isArray(res.content)
                 ? res.content.map((/** @type {any} */ c) => typeof c?.text === 'string' ? c.text : JSON.stringify(c)).join('\n')
                 : (typeof res === 'string' ? res : JSON.stringify(res));
-              finish({ ok: true, content: String(parts || '').slice(0, 24000), isError: Boolean(res.isError) });
+              finish({ ok: true, content: String(parts || '').slice(0, 24000), isError: Boolean(res.isError), truncated: String(parts || '').length > 24000 });
             }
           }
         } catch {}

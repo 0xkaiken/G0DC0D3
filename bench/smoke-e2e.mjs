@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { Store } from '../src/store.mjs';
 import { Broker, sha256 } from '../src/broker.mjs';
 import { Runtime, normalizePolicy, buildContext } from '../src/runtime.mjs';
-import { compileInstructions } from '../src/prompts.mjs';
+import { compileInstructions, taskContextData } from '../src/prompts.mjs';
 import { gitInit, gitCommit, gitLog } from '../src/git.mjs';
 import { detectProjectChecks } from '../src/workspaces.mjs';
 import { createApp } from '../src/server.mjs';
@@ -222,7 +222,7 @@ async function stageCoreTools(rootDir) {
 
 /* ── Stage 2: Dynamic Real-Repo Prompt vs Fixture Prompt ───── */
 async function stagePrompts() {
-  const realPrompt = compileInstructions({
+  const realContext = {
     task: { workspaceKind: 'project', execution: { enabled: true, network: false, timeoutMs: 30000 }, persona: 'plinian' },
     files: [
       { path: 'package.json', content: '{"name":"smoke-app"}' },
@@ -230,10 +230,12 @@ async function stagePrompts() {
       { path: 'AGENTS.md', content: 'Smoke rule: always preserve public exports.' }
     ],
     tools: [{ name: 'repo.read' }, { name: 'repo.patch' }, { name: 'repo.glob' }]
-  });
+  };
+  const realPrompt = compileInstructions(realContext);
   assert.ok(realPrompt.includes('Node.js (package.json)'), 'expected Node.js stack detection');
   assert.ok(realPrompt.includes('TypeScript (tsconfig.json)'), 'expected TypeScript stack detection');
-  assert.ok(realPrompt.includes('Smoke rule: always preserve public exports.'), 'expected AGENTS.md injection');
+  assert.ok(!realPrompt.includes('Smoke rule: always preserve public exports.'), 'repository text must not enter controller instructions');
+  assert.ok(taskContextData(realContext).projectGuidance.includes('Smoke rule: always preserve public exports.'), 'repository guidance must remain available as reference data');
   assert.ok(!realPrompt.includes('sealed sandbox'), 'fixture-only sealed sandbox leaked into real-repo prompt');
   assert.ok(!realPrompt.includes('write ALL files in your first response'), 'fixture-only preamble leaked into real-repo prompt');
 

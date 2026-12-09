@@ -474,10 +474,13 @@ export class MemoryStore {
     if (!cleanId || !Array.isArray(vector) || vector.length < 4) return false;
     if (!vector.every(v => typeof v === 'number' && Number.isFinite(v))) return false;
     try {
-      this._stmt(
-        'INSERT OR REPLACE INTO memory_embeddings(memory_id, model, dims, vector, updated_at) VALUES(?, ?, ?, ?, ?)'
-      ).run(cleanId, String(model || 'local').slice(0, 80), vector.length, JSON.stringify(vector), new Date().toISOString());
-      return true;
+      // A delayed embedding must not recreate derived data after deletion or
+      // archival. Check eligibility in the same statement as the write.
+      const result = this._stmt(
+        `INSERT OR REPLACE INTO memory_embeddings(memory_id, model, dims, vector, updated_at)
+         SELECT id, ?, ?, ?, ? FROM memories WHERE id = ? AND valid_until IS NULL`
+      ).run(String(model || 'local').slice(0, 80), vector.length, JSON.stringify(vector), new Date().toISOString(), cleanId);
+      return result.changes > 0;
     } catch {
       return false;
     }
@@ -1053,7 +1056,7 @@ export class MemoryStore {
   }
 
   relevantForTask(task, { limit = 6, maxChars = 1800, trackAccess = true, includeEpisodes = false } = {}) {
-    if (!task || task.fixtureId || task.crewMember) return [];
+    if (!task || task.fixtureId || task.crewMember || String(task.contextMode || '').trim().toLowerCase() === 'clean') return [];
     const projectScope = (task.sourcePath || task.workspace) ? normalizeMemoryScope(`project:${task.sourcePath || task.workspace}`) : null;
     const queryParts = [
       task.title || '',

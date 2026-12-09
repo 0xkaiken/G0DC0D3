@@ -27,6 +27,27 @@ async function fixture(t) {
   return { root, workspace, store, memory, broker, task, call };
 }
 
+test('Clean Slate blocks direct automatic recall without recording an access', async t => {
+  const { memory, task, store } = await fixture(t);
+  const note = memory.saveMemory({ title: 'Widget preference', content: 'Use a compact widget grid.', kind: 'preference' }).memory;
+  for (const mode of ['clean', ' CLEAN ']) assert.deepEqual(memory.relevantForTask({ ...task, contextMode: mode }), []);
+  assert.equal(store._stmt('SELECT access_count FROM memories WHERE id=?').get(note.id).access_count, 0);
+});
+
+test('delayed embedding writes cannot recreate derived data for deleted or archived notes', async t => {
+  const { memory, store } = await fixture(t);
+  const note = memory.saveMemory({ title: 'Fixture vector source', content: 'Fixture documentation uses local examples.' }).memory;
+  const vector = [1, 0, 0, 0];
+  assert.equal(memory.setEmbedding('missing-fixture-id', vector), false);
+  assert.equal(memory.setEmbedding(note.id, vector), true);
+  store._stmt('UPDATE memories SET valid_until=? WHERE id=?').run(new Date().toISOString(), note.id);
+  assert.equal(memory.setEmbedding(note.id, [0, 1, 0, 0]), false);
+  assert.deepEqual(memory.semanticSearch(vector), []);
+  memory.deleteMemory(note.id);
+  assert.equal(memory.setEmbedding(note.id, vector), false);
+  assert.equal(store._stmt('SELECT count(*) AS n FROM memory_embeddings').get().n, 0);
+});
+
 test('owner controls remain available for an owner-authored documentation note', async t => {
   const { memory } = await fixture(t);
   const note = memory.saveMemory({ title: 'XML reference', content: 'The documentation uses <system> as a diagram label.', checkAdmission: false }).memory;

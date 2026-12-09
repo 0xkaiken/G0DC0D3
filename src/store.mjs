@@ -5,9 +5,13 @@ import { sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isHistoryEventActive } from './conversation-controls.mjs';
 import { protectLocalDataPath } from './private-storage.mjs';
+import { INTERNAL_REASONING_FIELDS } from './prompts.mjs';
 import { emptyLearning, applyObservations, applyStrategyObservation, applyLearnedRefusalPattern, removeLearnedRefusalPattern, applyModelPreference, applyDomainOutcome } from './learning.mjs';
 
 const json = value => JSON.stringify(value);
+// Same field projection as portable prompt history, applied before matching or
+// slicing so a snippet cannot expose private reasoning or match only its text.
+const portableEventJsonSql = `json_remove(data, ${INTERNAL_REASONING_FIELDS.flatMap(key => [`'$.data.${key}'`, `'$.data.response.${key}'`]).join(', ')})`;
 const parse = row => row ? JSON.parse(row.data) : undefined;
 const safeParse = row => {
   if (!row) return undefined;
@@ -596,12 +600,16 @@ export class Store {
   searchEvents(taskId, { query = '', afterSeq = 0, limit = 10 } = {}) {
     // Search only this task. Exclude retrieval traffic so earlier excerpts do not
     // recursively become the principal search results.
-    const rows = this._stmt(`SELECT id, seq, json_extract(data,'$.type') AS type,
+    const rows = this._stmt(`WITH portable AS (
+      SELECT id, seq, ${portableEventJsonSql} AS data FROM events
+      WHERE task_id=? AND seq>? AND (?='' OR instr(lower(data),lower(?))>0)
+      AND instr(data,'"name":"task.history"')=0
+    ) SELECT id, seq, json_extract(data,'$.type') AS type,
       json_extract(data,'$.time') AS time, length(data) AS total_chars,
       CASE WHEN ?='' THEN 1 ELSE MAX(1,instr(lower(data),lower(?))-120) END AS snippet_start,
       substr(data,CASE WHEN ?='' THEN 1 ELSE MAX(1,instr(lower(data),lower(?))-120) END,1600) AS snippet
-      FROM events WHERE task_id=? AND seq>? AND (?='' OR instr(lower(data),lower(?))>0)
-      AND instr(data,'"name":"task.history"')=0 ORDER BY seq LIMIT ?`).all(query, query, query, query, taskId, afterSeq, query, query, limit + 1);
+      FROM portable WHERE (?='' OR instr(lower(data),lower(?))>0)
+      ORDER BY seq LIMIT ?`).all(taskId, afterSeq, query, query, query, query, query, query, query, query, limit + 1);
     const events = [];
     let bytes = 0;
     for (const row of rows.slice(0, limit)) {

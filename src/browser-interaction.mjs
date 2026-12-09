@@ -94,15 +94,18 @@ export const DEEP_QUERY_HELPERS = `
   }
 `;
 
-export const SNAPSHOT_SCRIPT = `(({ maxChars, namespace, sequence }) => {
+export const SNAPSHOT_SCRIPT = `(({ maxChars, namespace, sequence, ref, selector }) => {
   ${DEEP_QUERY_HELPERS}
+  const target = ref || selector ? getTarget(ref, selector) : null;
+  if (target?.error) return target;
+  const root = target?.el || document.body || document.documentElement;
   let refs = globalThis.__g0dBrowserRefs;
   if (!refs || refs.namespace !== namespace) {
     refs = globalThis.__g0dBrowserRefs = { namespace, nodes: new WeakMap(), refs: new Map() };
   }
   for (const [ref, weak] of refs.refs) if (!weak.deref()?.isConnected) refs.refs.delete(ref);
   const sel = 'a[href], button, input, textarea, select, canvas, [role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="radio"], [role="tab"], [role="combobox"], [role="menuitem"], [contenteditable="true"], summary, [onclick]';
-  const nodes = queryAllDeep(sel);
+  const nodes = [...(root.matches?.(sel) ? [root] : []), ...queryAllDeep(sel, root)];
   const vh = window.innerHeight || 800;
   const vw = window.innerWidth || 1280;
   const activeModal = queryOneDeep('dialog[open], [role="dialog"]:not([hidden]), [aria-modal="true"]:not([hidden])');
@@ -180,8 +183,8 @@ export const SNAPSHOT_SCRIPT = `(({ maxChars, namespace, sequence }) => {
     }
     return out;
   }
-  let bodyText = (document.body?.innerText || document.documentElement?.textContent || '').replace(/[ \\t]+/g, ' ').replace(/\\n{3,}/g, '\\n\\n').trim();
-  const shadowHosts = queryAllDeep('*').filter(el => el.shadowRoot);
+  let bodyText = (root.innerText || root.textContent || '').replace(/[ \\t]+/g, ' ').replace(/\\n{3,}/g, '\\n\\n').trim();
+  const shadowHosts = [...(root.shadowRoot ? [root] : []), ...queryAllDeep('*', root).filter(el => el.shadowRoot)];
   if (shadowHosts.length) {
     const shadowText = shadowHosts.map(h => collectDeepText(h.shadowRoot)).filter(Boolean).join('\\n').replace(/[ \\t]+/g, ' ').trim();
     if (shadowText) bodyText = bodyText ? bodyText + '\\n' + shadowText : shadowText;
@@ -198,6 +201,7 @@ export const SNAPSHOT_SCRIPT = `(({ maxChars, namespace, sequence }) => {
     elements,
     elementCount: candidates.length,
     elementsTruncated: candidates.length > elements.length,
+    ...(target ? { scope: { ...(ref ? { ref } : { selector }) } } : {}),
   };
 })`;
 

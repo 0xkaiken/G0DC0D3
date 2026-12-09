@@ -880,7 +880,7 @@ export class Runtime {
           ...(Array.isArray(msgAttachments) && msgAttachments.length ? { attachments: msgAttachments } : {}),
         };
         const deferredProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
-        const buildQueuedContext = (candidateTask) => buildContext({ task: candidateTask, provider: deferredProvider, history: this.getRecentEvents(id, 120), totalHistoryCount: current.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this._learningForTask(candidateTask), memories: this._memoriesForTask(candidateTask), transparency: current.fixtureId ? null : this.getTransparencyConfig() });
+        const buildQueuedContext = candidateTask => this._buildDispatchContext(id, { task: { ...candidateTask, eventSeq: current.eventSeq + 2 }, snapshot, provider: deferredProvider });
         try {
           buildQueuedContext(proposed);
         } catch (ctxErr) {
@@ -1000,7 +1000,7 @@ export class Runtime {
     };
     // Preflight the complete new contract before atomically consuming the queue.
     const pendingProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
-    buildContext({ task: { ...proposed, calls: proposed.calls + 1, version: task.version + 2, eventSeq: task.eventSeq + 2 }, provider: pendingProvider, history: this.getRecentEvents(id), totalHistoryCount: task.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this._learningForTask(proposed), memories: this._memoriesForTask(proposed) });
+    this._buildDispatchContext(id, { task: { ...proposed, version: task.version + 2, eventSeq: task.eventSeq + 2 }, snapshot, provider: pendingProvider });
     return this.store.updateTask(id, () => proposed, 'user.messages.applied', { ids: additions.map(message => message.id), contractVersion: proposed.contractVersion, source: 'owner', ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}) });
   }
   _status(id, epoch, status, blocker = null) {

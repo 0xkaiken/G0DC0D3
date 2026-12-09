@@ -7,7 +7,7 @@ import { TOOLS } from '../src/tool-schema.mjs';
 
 function context(overrides = {}) {
   return { task: { id: 'memory-role-fixture', workspaceKind: 'conversation', objective: 'OWNER_OBJECTIVE_CANARY',
-    constraints: ['OWNER_CONSTRAINT_CANARY'], contextMode: 'full', ...overrides }, tools: [], files: [], history: [], followups: [],
+    constraints: ['OWNER_CONSTRAINT_CANARY'], contextMode: 'full', ...overrides }, tools: [], files: [{ path: 'AGENTS.md', content: 'REPOSITORY_REFERENCE_CANARY' }], history: [], followups: [],
     memories: [{ id: 'memory-canary-id', sourceTaskId: 'source-chat-canary', title: 'Saved preference', content: 'MEMORY_DATA_CANARY', scope: 'global' }],
     unifiedContext: { activeProjects: ['PROJECT_DATA_CANARY'], recentConversations: [{ title: 'RECENT_CHAT_CANARY', summary: 'RECENT_SUMMARY_CANARY' }] } };
 }
@@ -49,7 +49,8 @@ for (const [protocol, tier] of [['openai-chat', 'standard'], ['openai-responses'
   for (const body of bodies) {
     const instructions = JSON.stringify(body.system || body.instructions || body.messages.filter(m => ['system', 'developer'].includes(m.role)));
     const data = JSON.stringify(body.input || body.messages.filter(m => m.role === 'user'));
-    assert.doesNotMatch(instructions, /MEMORY_DATA_CANARY|PROJECT_DATA_CANARY|RECENT_CHAT_CANARY/);
+    assert.doesNotMatch(instructions, /MEMORY_DATA_CANARY|PROJECT_DATA_CANARY|RECENT_CHAT_CANARY|REPOSITORY_REFERENCE_CANARY/);
+    assert.match(data, /REPOSITORY_REFERENCE_CANARY/);
     assert.match(data, /MEMORY_DATA_CANARY/);
     assert.match(data, /OWNER_OBJECTIVE_CANARY/);
     assert.match(data, /OWNER_CONSTRAINT_CANARY/);
