@@ -9,7 +9,7 @@ import { findChromiumBinary } from '../src/browser-env.mjs';
 import { renderWindowsTaskXml } from '../src/cron.mjs';
 import { ProcessDaemonPool } from '../src/process-daemons.mjs';
 import { windowsDpapiKeychain } from '../src/provider-settings.mjs';
-import { executionBoundaryForPlatform, isSandboxSupportedPlatform, parseWindowsAuthenticatedGh, runCommand, runReadOnlyWorker } from '../src/runner.mjs';
+import { executionBoundaryForPlatform, isSandboxSupportedPlatform, parseWindowsAuthenticatedGh, redactCredentialOutput, runCommand, runReadOnlyWorker } from '../src/runner.mjs';
 import { isProtectedDirectoryPath } from '../src/workspace-grants.mjs';
 import {
   buildWindowsSandboxManifest,
@@ -27,6 +27,10 @@ test('Windows host tools require literal authenticated gh arguments and configur
   assert.deepEqual(parseWindowsAuthenticatedGh('gh pr view 42 --repo owner/project'), ['pr', 'view', '42', '--repo', 'owner/project']);
   assert.equal(parseWindowsAuthenticatedGh('gh pr view 42 --repo "owner/project"'), null);
   assert.equal(parseWindowsAuthenticatedGh('gh pr view 42 --web'), null);
+  assert.equal(parseWindowsAuthenticatedGh('gh auth status'), null);
+  assert.equal(parseWindowsAuthenticatedGh('gh pr view 42 -ab'), null);
+  assert.equal(redactCredentialOutput('start synthetic.value+ end', ['synthetic.value+']), 'start [redacted] end');
+  assert.match(redactCredentialOutput('start synthetic.', ['synthetic.value+'], { truncated: true }), /omitted/);
   assert.equal(parseWindowsAuthenticatedGh('gh pr view 42 --repo 100%'), null);
   assert.equal(resolveGitBinary({ ProgramFiles: 'relative', 'ProgramFiles(x86)': 'relative', G0D_GIT_BINARY: 'git.exe' }, 'win32'), null);
 });
@@ -36,8 +40,17 @@ test('Git discovery resolves only absolute candidates outside the repository', a
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = path.join(root, 'repo');
   const host = path.join(root, 'host');
-  await mkdir(repo);
-  await mkdir(host);
+  await mkdir(repo, { mode: 0o700 });
+  await mkdir(host, { mode: 0o700 });
+  const nested = path.join(repo, 'nested');
+  const linked = path.join(root, 'linked');
+  const metadata = path.join(repo, '.git', 'worktrees', 'linked');
+  await mkdir(nested);
+  await mkdir(linked);
+  await mkdir(metadata, { recursive: true });
+  await writeFile(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  await writeFile(path.join(linked, '.git'), `gitdir: ${metadata}\n`);
+  await writeFile(path.join(metadata, 'commondir'), '../..\n');
   const name = process.platform === 'win32' ? 'git.exe' : 'git';
   const inRepo = path.join(repo, name), outside = path.join(host, name);
   await writeFile(inRepo, 'inert repository fixture', { mode: 0o755 });
@@ -46,10 +59,12 @@ test('Git discovery resolves only absolute candidates outside the repository', a
     PATH: ['', '.', 'relative-bin', repo, host].join(path.delimiter),
     ProgramFiles: 'relative', 'ProgramFiles(x86)': 'relative',
   };
-  const found = resolveGitBinary({ ...env, G0D_GIT_BINARY: inRepo }, process.platform, { cwd: repo });
-  assert.ok(found && path.isAbsolute(found));
-  assert.equal(isPathWithin(found, repo), false);
-  assert.equal(resolveGitBinary({ ...env, G0D_GIT_BINARY: outside }, process.platform, { cwd: repo }), outside);
+  for (const cwd of [repo, nested, linked]) {
+    const found = resolveGitBinary(env, process.platform, { cwd });
+    assert.equal(found, outside, 'absolute PATH fallback must skip the source and linked repository');
+    assert.equal(resolveGitBinary({ ...env, G0D_GIT_BINARY: inRepo }, process.platform, { cwd }), outside);
+    assert.equal(resolveGitBinary({ ...env, G0D_GIT_BINARY: outside }, process.platform, { cwd }), outside);
+  }
 });
 
 test('Windows sandbox manifest & platform classification enforce AppContainer + JobObject defaults', () => {

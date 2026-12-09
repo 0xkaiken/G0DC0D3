@@ -9,7 +9,7 @@
  */
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { accessSync, constants as fsConstants, existsSync, promises as fs, readFileSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, promises as fs, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -384,15 +384,66 @@ export function killProcessTreeSync(pid) {
 
 /**
  * Resolve canonical Git binary path on any platform.
- * @param {Record<string, string | undefined>} [env]
- * @param {string} [platform]
  */
-export function resolveGitBinary(env = process.env, platform = process.platform, { cwd = process.cwd() } = {}) {
+function gitMetadataLine(filename) {
+  let fd;
+  try {
+    if (!lstatSync(filename).isFile()) return null;
+    fd = openSync(filename, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size < 1 || stat.size > 4096) return null;
+    const bytes = new Uint8Array(stat.size);
+    if (readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length) return null;
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim();
+  } catch { return null; }
+  finally { if (fd !== undefined) closeSync(fd); }
+}
+
+function repositoryExecutionRoots(start) {
+  if (!start || !path.isAbsolute(start)) return [];
+  const scopes = new Set([start]);
+  try { scopes.add(realpathSync(start)); } catch {}
+  for (const root of [...scopes]) {
+    for (let directory = root; ; directory = path.dirname(directory)) {
+      const metadata = path.join(directory, '.git');
+      const pointer = gitMetadataLine(metadata)?.match(/^gitdir: ([^\r\n\0]+)$/)?.[1];
+      if (pointer || existsSync(path.join(metadata, 'HEAD'))) {
+        scopes.add(directory);
+        if (pointer) {
+          const gitDir = path.resolve(directory, pointer);
+          scopes.add(gitDir);
+          const common = gitMetadataLine(path.join(gitDir, 'commondir'));
+          if (common && !/[\r\n\0]/.test(common)) {
+            const commonDir = path.resolve(gitDir, common);
+            scopes.add(commonDir);
+            // A conventional linked-worktree common directory identifies the
+            // source checkout even when this worktree lives outside its tree.
+            if (path.basename(commonDir).toLowerCase() === '.git') scopes.add(path.dirname(commonDir));
+          }
+        }
+      }
+      if (path.dirname(directory) === directory) break;
+    }
+  }
+  for (const root of [...scopes]) {
+    try { scopes.add(realpathSync(root)); } catch {}
+  }
+  return [...scopes];
+}
+
+export function resolveGitBinary(env = process.env, platform = process.platform, { cwd = process.cwd(), sourceRoots = [] } = {}) {
   const windows = platform === 'win32';
   const flavor = windows ? path.win32 : path.posix;
-  const isAbsolute = p => windows ? /^[A-Za-z]:[\\\\/]/.test(p) : flavor.isAbsolute(p);
+  const localAbsolute = p => windows ? /^[A-Za-z]:[\\\\/]/.test(p) : flavor.isAbsolute(p);
+  const explicitUnc = p => {
+    const root = flavor.parse(p).root;
+    return windows && root.startsWith(String.fromCharCode(92, 92)) && /^[^.?]/.test(root.slice(2));
+  };
   const canonical = p => { try { return realpathSync(p); } catch { return null; } };
-  const excluded = [cwd].filter(Boolean).flatMap(root => [root, canonical(root)].filter(Boolean));
+  const excluded = [cwd, ...sourceRoots].flatMap(repositoryExecutionRoots);
+  const excludedCandidate = p => excluded.some(root => platform === 'darwin'
+    ? isPathWithin(p.toLowerCase(), root.toLowerCase(), 'darwin')
+    : isPathWithin(p, root, platform));
   const executable = windows ? 'git.exe' : 'git';
   const programFiles = env.ProgramFiles || 'C:\\Program Files';
   const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
@@ -402,24 +453,34 @@ export function resolveGitBinary(env = process.env, platform = process.platform,
     flavor.join(programFiles, 'Git', 'mingw64', 'bin', executable),
     flavor.join(programFiles, 'Git', 'bin', executable),
     flavor.join(programFilesX86, 'Git', 'cmd', executable),
-    ...(home && isAbsolute(home) ? [flavor.join(home, 'AppData', 'Local', 'Programs', 'Git', 'cmd', executable)] : []),
+    ...(home && localAbsolute(home) ? [flavor.join(home, 'AppData', 'Local', 'Programs', 'Git', 'cmd', executable)] : []),
   ] : [
-    '/usr/bin/git', '/opt/homebrew/bin/git', '/usr/local/bin/git', '/bin/git',
-    '/run/current-system/sw/bin/git',
-    ...(home && isAbsolute(home) ? [flavor.join(home, '.nix-profile', 'bin', executable)] : []),
+    '/opt/homebrew/bin/git', '/usr/local/bin/git', '/run/current-system/sw/bin/git',
+    ...(home && localAbsolute(home) ? [flavor.join(home, '.nix-profile', 'bin', executable)] : []),
+    '/usr/bin/git', '/bin/git',
   ];
   const pathDirs = String(env.PATH || env.Path || '').split(windows ? ';' : ':')
-    .map(p => p.trim().replace(/^"(.*)"$/, '$1')).filter(isAbsolute);
+    .map(p => p.trim().replace(/^"(.*)"$/, '$1')).filter(localAbsolute);
   const override = String(env.G0D_GIT_BINARY || '').trim();
-  for (const candidate of [override, ...fixed, ...pathDirs.map(dir => flavor.join(dir, executable))]) {
-    if (!isAbsolute(candidate) || (windows && !/\.exe$/i.test(candidate))) continue;
-    if (excluded.some(root => isPathWithin(candidate, root, platform))) continue;
+  const search = pathDirs.map(dir => flavor.join(dir, executable));
+  for (const candidate of [override, ...(windows ? [...fixed, ...search] : [...search, ...fixed])]) {
+    const acceptsPath = p => localAbsolute(p) || (candidate === override && explicitUnc(p));
+    if (!acceptsPath(candidate) || (windows && !/\.exe$/i.test(candidate)) || excludedCandidate(candidate)) continue;
     const resolved = canonical(candidate);
-    if (!resolved || !isAbsolute(resolved) ||
-        excluded.some(root => isPathWithin(resolved, root, platform))) continue;
+    if (!resolved || !acceptsPath(resolved) || excludedCandidate(resolved)) continue;
     try {
       const stat = statSync(resolved);
       if (!stat.isFile() || (!windows && (stat.mode & 0o022))) continue;
+      if (!windows) {
+        let vetted = true;
+        for (let dir = flavor.dirname(resolved); ; dir = flavor.dirname(dir)) {
+          const info = statSync(dir);
+          const stickyRoot = info.uid === 0 && (info.mode & 0o1000);
+          if ((info.mode & 0o022) && !stickyRoot) { vetted = false; break; }
+          if (flavor.dirname(dir) === dir) break;
+        }
+        if (!vetted) continue;
+      }
       accessSync(resolved, windows ? fsConstants.R_OK : fsConstants.X_OK);
       return resolved;
     } catch {}
@@ -427,8 +488,8 @@ export function resolveGitBinary(env = process.env, platform = process.platform,
   return null;
 }
 
-export function requireGitBinary(cwd) {
-  const binary = resolveGitBinary(process.env, process.platform, { cwd });
+export function requireGitBinary(cwd, sourceRoots = []) {
+  const binary = resolveGitBinary(process.env, process.platform, { cwd, sourceRoots });
   if (!binary) throw fault('GIT_UNAVAILABLE', 'Install Git or configure a trusted absolute G0D_GIT_BINARY outside the workspace.');
   return binary;
 }
@@ -717,6 +778,8 @@ export function buildWindowsSandboxManifest({
     timeoutMs: Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0,
     stdinMode,
     supervisorPid: process.pid,
+    supervisorIssuedAt: String(Date.now()),
+    supervisorStartedAt: String(Math.floor(Date.now() - process.uptime() * 1000)),
   };
 }
 

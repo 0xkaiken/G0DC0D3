@@ -6,6 +6,7 @@ declare const process: {
   platform: string;
   exitCode?: number;
   cwd(): string;
+  uptime(): number;
   exit(code?: number): never;
   kill(pid: number, signal?: string | number): boolean;
   stdin: any;
@@ -21,6 +22,10 @@ declare module 'node:fs' {
   export function accessSync(p: string, mode?: number): void;
   export function existsSync(p: string): boolean;
   export function lstatSync(p: string): any;
+  export function openSync(path: string, flags: number): number;
+  export function fstatSync(fd: number): { size: number; isFile(): boolean };
+  export function readSync(fd: number, buffer: Uint8Array, offset: number, length: number, position: number): number;
+  export function closeSync(fd: number): void;
   export function statSync(p: string): any;
   export function realpathSync(p: string): string;
   export function readFileSync(p: string | URL, enc?: string): any;
