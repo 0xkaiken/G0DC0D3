@@ -81,7 +81,7 @@ export function nativeKeychain(executable, dataDir) {
       const child = execFile(executable, ['--provider-keychain', operation, scope + '.' + provider], {
         env: { G0D_DATA_DIR: path.resolve(dataDir) }, timeout: 120000, maxBuffer: 65536, encoding: 'utf8',
       }, (error, output) => {
-        if (error) reject(new Error('Device credential vault could not ' + operation + ' this provider key.'));
+        if (error) reject(new Error('macOS Keychain could not ' + operation + ' this provider key. Open the native app and reconnect the provider if access was revoked.'));
         else resolve(output);
       });
       child.stdin.on('error', () => {}); // The exit status reports a refused or interrupted operation.
@@ -135,6 +135,17 @@ export function linuxSecretToolKeychain(dataDir, { binary } = {}) {
           if (!trimmed) { resolve(null); return; }
           try { resolve(JSON.parse(trimmed)); }
           catch { reject(new Error('Linux keyring (secret-tool) entry is corrupted JSON.')); }
+        });
+      });
+    },
+    async delete(provider) {
+      assertProviderName(provider);
+      return new Promise((resolve, reject) => {
+        execFile(resolvedBinary, ['clear', 'application', 'g0dm0d3', 'scope', scope, 'provider', provider], {
+          env: safeEnv, timeout: 15000, maxBuffer: 65536, encoding: 'utf8',
+        }, error => {
+          if (error && error.code !== 1) reject(new Error('Linux keyring (secret-tool) could not remove this provider key.'));
+          else resolve();
         });
       });
     },
@@ -261,7 +272,7 @@ export async function createProviderSettings(providers, keychain, { dataDir, fet
         const record = await keychain.read(provider);
         if (record) install(provider, record, prepare(provider, record.key, record.models));
       } catch {
-        process.stderr.write('Godcode could not restore the ' + profiles[provider].label + ' connection from the local credential vault.\n');
+        process.stderr.write('Godcode could not restore the ' + profiles[provider].label + ' connection from the OS credential store.\n');
       }
     }
   }

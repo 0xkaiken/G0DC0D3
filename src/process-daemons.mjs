@@ -1,27 +1,15 @@
 // @ts-check
 /**
  * Sandboxed Background Process / Dev-Server Pool (`process.start`, `process.logs`, `process.stop`).
- * Every daemon runs inside the exact same OS isolation (macOS Seatbelt / Linux bwrap) with
+ * Every daemon uses the shared task runner (currently exposed on macOS) with
  * loopback-only bind allowed even in Local-Only Airgap mode, ring-buffered logs, and
- * guaranteed process-group cleanup on stop, idle timeout, or task/runtime close.
+ * bounded process-group cleanup on stop, idle timeout, or task/runtime close.
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import {
-  RUNNER_LIMITS,
-  existingToolchainRoots,
-  isSandboxSupportedPlatform,
-  nodeRuntimePaths,
-  resolveReadOnlySourceNodeModules,
-  resolveTaskCommandDirectory,
-  sandboxProfile,
-  validateExecution,
-} from './runner.mjs';
-import { revalidateTaskSandboxRoots } from './workspace-grants.mjs';
+import { RUNNER_LIMITS, withTaskProcess, validateExecution, isSandboxSupportedPlatform } from './runner.mjs';
+import { executionNetworkPolicy } from './execution-network.mjs';
 
 const MAX_DAEMONS_PER_TASK = 4;
 const MAX_LOG_CHARS = 32768;
@@ -90,7 +78,7 @@ export class ProcessDaemonPool {
     const grant = validateExecution(task.execution);
     if (!grant.enabled) throw fault('EXECUTION_DENIED', 'The owner has not enabled command execution for this task.');
     if (!isSandboxSupportedPlatform() || process.platform !== 'darwin') {
-      throw fault('ISOLATION_UNAVAILABLE', 'Sandboxed background daemons require macOS Seatbelt on this build.');
+      throw fault('ISOLATION_UNAVAILABLE', 'Sandboxed background daemons currently require macOS Seatbelt.');
     }
     if (typeof command !== 'string' || !command.trim() || command.includes('\0') || command.length > RUNNER_LIMITS.maxCommandChars) {
       throw fault('INVALID_TOOL', 'Command must be nonempty and at most 16000 characters.');
@@ -107,80 +95,22 @@ export class ProcessDaemonPool {
       throw fault('DAEMON_LIMIT', `At most ${MAX_DAEMONS_PER_TASK} concurrent background processes are allowed per task; stop one first.`);
     }
 
-    const effectiveNetwork = Boolean(grant.network) && !Boolean(privacy?.localOnly);
-    const { workspaceReadOnly, extraReadOnlyDirs, extraReadWriteDirs } = await revalidateTaskSandboxRoots(task);
-    const { root, cwd: directory } = await resolveTaskCommandDirectory(task, cwd);
-    const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0dc0d3-daemon-')));
-    let profileFile;
-    let env;
-    try {
-      const home = path.join(scratch, 'home');
-      const temporary = path.join(scratch, 'tmp');
-      await fs.mkdir(home);
-      await fs.mkdir(temporary);
-
-      const [runtime, toolchainRoots, sourceDeps] = await Promise.all([
-        nodeRuntimePaths(),
-        existingToolchainRoots(),
-        resolveReadOnlySourceNodeModules(task, root),
-      ]);
-      const extraReadOnlyRoots = [...(sourceDeps ? [sourceDeps.dir] : []), ...extraReadOnlyDirs];
-      const profile = sandboxProfile({
-        workspace: root,
-        workspaceReadOnly,
-        scratch,
-        homeDir: home,
-        tmpDir: temporary,
-        ...runtime,
-        toolchainRoots,
-        extraReadOnlyRoots,
-        extraReadWriteRoots: extraReadWriteDirs,
-        protectedRootDirs: [...extraReadOnlyDirs, ...extraReadWriteDirs],
-        network: effectiveNetwork,
-        allowLoopback: true,
-      });
-      if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Background process cancelled before spawn.');
-      profileFile = path.join(scratch, 'daemon.sb');
-      await fs.writeFile(profileFile, profile, { mode: 0o600 });
-
-      const userHome = os.homedir();
-      const binCandidates = [
-        '/opt/homebrew/bin',
-        '/usr/local/bin',
-        ...(userHome ? [path.join(userHome, '.bun', 'bin'), path.join(userHome, '.cargo', 'bin'), path.join(userHome, '.local', 'bin'), path.join(userHome, '.volta', 'bin')] : []),
-      ];
-      const extraBins = binCandidates.filter(b => toolchainRoots.some(r => b === r || b.startsWith(r + '/')));
-      const pathEntries = [path.dirname(runtime.nodeFile), ...(sourceDeps?.binDir ? [sourceDeps.binDir] : []), ...extraBins, '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
-      env = {
-        PATH: pathEntries.join(':'),
-        ...(sourceDeps ? { NODE_PATH: sourceDeps.dir } : {}),
-        HOME: home,
-        TMPDIR: temporary,
-        TMP: temporary,
-        TEMP: temporary,
-        LANG: 'en_US.UTF-8',
-        LC_ALL: 'en_US.UTF-8',
-        NO_COLOR: '1',
-        TERM: 'dumb',
-        CI: '1',
-        G0DC0D3_EXECUTION: 'sandboxed-daemon',
-      };
-    } catch (setupErr) {
-      await fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
-      throw setupErr;
-    }
-
+    const networkPolicy = executionNetworkPolicy(grant, privacy);
+    const effectiveNetwork = networkPolicy.mode !== 'offline';
     registerDaemonExitReaper();
     const processId = `proc_${randomUUID().slice(0, 8)}`;
-    const child = spawn('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], {
-      cwd: directory,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true,
-    });
+    let readyResolve, readyReject;
+    const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
+    const completion = withTaskProcess(task, { command, cwd }, { signal, privacy, allowLoopback: true, authenticateGh: false }, (executable, args, options) => new Promise((resolve, reject) => {
+      const proc = spawn(executable, args, { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      proc.once('error', reject);
+      proc.once('close', () => resolve({}));
+      readyResolve(proc);
+    })).catch(err => { readyReject(err); });
+    const child = await ready;
     if (child.pid) {
       ACTIVE_DAEMON_PIDS.add(child.pid);
-      child.once('exit', () => { ACTIVE_DAEMON_PIDS.delete(child.pid); });
+      child.once('exit', () => ACTIVE_DAEMON_PIDS.delete(child.pid));
     }
 
     const record = {
@@ -189,7 +119,7 @@ export class ProcessDaemonPool {
       cwd,
       pid: child.pid ?? null,
       child,
-      scratch,
+      completion,
       startedAt: Date.now(),
       running: true,
       exitCode: null,
@@ -227,7 +157,7 @@ export class ProcessDaemonPool {
     });
     child.on('close', () => {
       flushDecoders();
-      fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
+
       // Evict oldest exited records to prevent unbounded log memory retention
       evictExitedDaemons(map);
     });
@@ -236,7 +166,7 @@ export class ProcessDaemonPool {
       record.running = false;
       if (record.ttlTimer) { clearTimeout(record.ttlTimer); record.ttlTimer = null; }
       record.stderr = appendRing(record.stderr, `\n[spawn error] ${err.message}`);
-      fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
+
       evictExitedDaemons(map);
     });
 
@@ -278,6 +208,7 @@ export class ProcessDaemonPool {
       stderr: record.stderr.slice(-4000),
       cwd,
       network: effectiveNetwork,
+      networkMode: networkPolicy.mode,
     };
   }
 
@@ -352,7 +283,7 @@ export class ProcessDaemonPool {
       }
     }
     record.running = false;
-    await fs.rm(record.scratch, { recursive: true, force: true }).catch(() => {});
+    await record.completion;
     return { ok: true, processId: record.processId, stopped: true, exitCode: record.exitCode };
   }
 

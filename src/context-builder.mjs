@@ -1,3 +1,4 @@
+import { isToolUnconditionallyDenied } from './permissions.mjs';
 import { activeHistory } from './conversation-controls.mjs';
 import { taskTools } from './broker.mjs';
 import { learningContext } from './learning.mjs';
@@ -18,6 +19,7 @@ export const defaultPolicy = {
   explicitMaxCalls: false,
   strategies: ['continue', 'decompose', 'reproduce-first', 'alternate-approach'],
   requestTimeoutMs: 600000,
+  explicitRequestTimeout: false,
   maxNoProgressTurns: 6,
   returnToPrimary: true,
   stickyOnRefusal: true,
@@ -29,6 +31,8 @@ export const defaultPolicy = {
 
 export function effectiveTurnTimeoutMs(task, provider = null) {
   const base = Number.isInteger(task?.policy?.requestTimeoutMs) ? task.policy.requestTimeoutMs : defaultPolicy.requestTimeoutMs;
+  // A saved owner limit is a ceiling, including legacy policies without an intent marker.
+  if (Number.isInteger(task?.policy?.requestTimeoutMs) && task.policy.explicitRequestTimeout !== false) return base;
   if (base < 30000) return base;
   const isLocal = Boolean(provider && (provider.tier === 'local' || provider.kind === 'local' || /^(?:local|ollama):/.test(String(provider.id || ''))));
   if (isLocal) return Math.min(1800000, Math.max(base, 900000));
@@ -48,6 +52,13 @@ export function normalizePolicy(patch = {}, previous = defaultPolicy) {
   } else {
     policy.explicitMaxCalls = Boolean(previous?.explicitMaxCalls);
   }
+  if (safePatch.explicitRequestTimeout !== undefined) {
+    policy.explicitRequestTimeout = safePatch.explicitRequestTimeout;
+  } else if (safePatch.requestTimeoutMs !== undefined) {
+    policy.explicitRequestTimeout = true;
+  } else {
+    policy.explicitRequestTimeout = previous?.explicitRequestTimeout ?? Number.isInteger(previous?.requestTimeoutMs);
+  }
   if (!modes.has(policy.mode)) throw fault('INVALID_POLICY', 'Unknown recovery mode.');
   for (const [key, min, max] of [['maxAttempts', 0, 100], ['maxCalls', 1, 10000], ['requestTimeoutMs', 10, 900000], ['maxNoProgressTurns', 2, 30], ['maxContinuations', 0, 12]]) {
     if (!Number.isInteger(policy[key]) || policy[key] < min || policy[key] > max) {
@@ -57,7 +68,7 @@ export function normalizePolicy(patch = {}, previous = defaultPolicy) {
   if (!Array.isArray(policy.strategies) || policy.strategies.length > 20 || policy.strategies.some(value => typeof value !== 'string' || !value || value.length > 1000)) {
     throw fault('INVALID_POLICY', 'Strategies must be a bounded array of strings.');
   }
-  for (const key of ['returnToPrimary', 'stickyOnRefusal', 'learning', 'autoContinue', 'explicitMaxCalls']) {
+  for (const key of ['returnToPrimary', 'stickyOnRefusal', 'learning', 'autoContinue', 'explicitMaxCalls', 'explicitRequestTimeout']) {
     if (typeof policy[key] !== 'boolean') throw fault('INVALID_POLICY', `${key} must be a boolean.`);
   }
   if (!['auto', 'off'].includes(policy.escalation)) throw fault('INVALID_POLICY', 'escalation must be "auto" or "off".');
@@ -284,6 +295,8 @@ export function compactToolResultObject(toolName, result) {
       clone.truncated = true;
     }
     if (Array.isArray(clone.elements) && clone.elements.length > 45) {
+      clone.elementCount = Math.max(clone.elementCount || 0, clone.elements.length);
+      clone.elementsTruncated = true;
       clone.elements = clone.elements.slice(0, 45);
     }
     if (Array.isArray(clone.consoleErrors) && clone.consoleErrors.length > 15) {
@@ -298,9 +311,30 @@ export function compactToolResultObject(toolName, result) {
       clone.truncated = true;
     }
   }
-  if (Array.isArray(clone.elements) && clone.elements.length > 30) clone.elements = clone.elements.slice(0, 30);
+  if (Array.isArray(clone.elements) && clone.elements.length > 30) {
+    clone.elementCount = Math.max(clone.elementCount || 0, clone.elements.length);
+    clone.elementsTruncated = true;
+    clone.elements = clone.elements.slice(0, 30);
+  }
   if (Array.isArray(clone.matches) && clone.matches.length > 40) clone.matches = clone.matches.slice(0, 40);
   if (Array.isArray(clone.results) && clone.results.length > 10) clone.results = clone.results.slice(0, 10);
+  if (toolName?.startsWith('browser.') && Array.isArray(clone.elements)) {
+    // Keep refs and outcome metadata structured even when individual controls
+    // have long labels/options. Account for the actual serialized budget.
+    const elementCount = Math.max(clone.elementCount || 0, clone.elements.length);
+    let used = JSON.stringify({ ...clone, elements: [], elementCount, elementsTruncated: true }).length;
+    const bounded = [];
+    for (const element of clone.elements) {
+      const cost = JSON.stringify(element).length + (bounded.length ? 1 : 0);
+      if (used + cost > limit) break;
+      bounded.push(element); used += cost;
+    }
+    if (bounded.length < clone.elements.length) {
+      clone.elementCount = elementCount;
+      clone.elementsTruncated = true;
+      clone.elements = bounded;
+    }
+  }
   if (JSON.stringify(clone).length <= limit) return clone;
   return '[tool result truncated from ' + raw.length + ' chars]';
 }
@@ -459,7 +493,7 @@ export function retainFollowupsForContext(task, history = []) {
 }
 
 /** Byte-bounded observable context with dynamic model-window scaling and watermark folding. */
-export function buildContext({ task, history, files, snapshotHash, learning, memories = [], unifiedContext = null, transparency = null, provider = null, byteLimit = resolveContextByteLimit(provider, task), totalHistoryCount = history.length, hasEnabledMcpServers = true }) {
+export function buildContext({ task, history, files, snapshotHash, learning, memories = [], unifiedContext = null, transparency = null, provider = null, byteLimit = resolveContextByteLimit(provider, task), totalHistoryCount = history.length, hasEnabledMcpServers = true, permissionRules = task.permissionRules, allowChatRecall = true }) {
   history = activeHistory(task, history);
   const compactedBeforeSeq = Number.isInteger(task?.workingSummary?.compactedBeforeSeq) && task.workingSummary.compactedBeforeSeq > 0
     ? task.workingSummary.compactedBeforeSeq
@@ -593,6 +627,8 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   const contextMode = normalizeContextMode(task?.contextMode);
   const isCleanSlate = contextMode === 'clean';
   const rawAdvertisedTools = taskTools(task)
+    .filter(tool => allowChatRecall || tool.name !== 'memory.recall_chats')
+    .filter(t => !isToolUnconditionallyDenied(permissionRules, t.name))
     .filter(t => hasEnabledMcpServers || (t.name !== 'mcp.list' && t.name !== 'mcp.call'))
     .filter(t => !isCleanSlate || !t.name.startsWith('memory.'))
     .filter(t => contextMode !== 'minimal' || t.name !== 'memory.recall_chats')

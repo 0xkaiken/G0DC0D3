@@ -351,14 +351,14 @@ export class RuntimeTurnsMixin {
       // Apply HyperTuner passive Bayesian sampling layer when enabled (never overrides manual sliders)
       const prevAt = this._lastHyperTuner.get(id);
       const isFreshRecovery = Boolean(prevAt && Number(task.recoveries || 0) > Number(prevAt.recoveries || 0));
-      const hyperTunerPick = selectHyperTunerParams(this._getHyperTunerRaw(), {
+      const hyperTunerPick = this._allowsTaskLearning(task) ? selectHyperTunerParams(this._getHyperTunerRaw(), {
         provider,
         objective: task.followups?.at(-1)?.message || task.routing?.originalObjective || task.objective || '',
         effort: task.effort || 'medium',
         manualGeneration: task.generation || {},
         contextKind: isFreshRecovery ? 'retry' : 'normal',
         previousProfileId: prevAt?.profileId || null,
-      });
+      }) : { active: false, generation: task.generation || {} };
       if (hyperTunerPick.active) {
         context = { ...context, task: { ...context.task, generation: hyperTunerPick.generation } };
         const receiptWithRec = { ...hyperTunerPick.receipt, recoveries: Number(task.recoveries || 0) };
@@ -1485,7 +1485,7 @@ export class RuntimeTurnsMixin {
                         const rbTask = this.getTask(id);
                         const rbDiagnosis = { category: 'stalled', route: true };
                         const rbFingerprint = sha256(stableJson(['rollback', rbTask.lastSnapshotHash || rbTask.initialSnapshot?.snapshotHash, rbTask.contractVersion || 1]));
-                        const rbRankings = rankCandidates({ task: rbTask, providers: this._privacyFilteredProviders(), learning: rbTask.policy.learning !== false ? this.getLearning() : null, diagnosis: rbDiagnosis, requiredTools: this._requiredTools(rbTask), fingerprint: rbFingerprint });
+                        const rbRankings = rankCandidates({ task: rbTask, providers: this._privacyFilteredProviders(), learning: this._learningForTask(rbTask), diagnosis: rbDiagnosis, requiredTools: this._requiredTools(rbTask), fingerprint: rbFingerprint });
                         const rbNext = rbRankings.find(c => !c.excluded && c.id !== rollbackFrom);
                         if (rbNext) {
                           this.store.updateTask(id, current => {
@@ -1525,7 +1525,7 @@ export class RuntimeTurnsMixin {
                         const plTask = this.getTask(id);
                         const plDiagnosis = { category: 'stalled', route: true };
                         const plFingerprint = sha256(stableJson(['plateau', plTask.lastSnapshotHash || plTask.initialSnapshot?.snapshotHash, plTask.contractVersion || 1]));
-                        const plRankings = rankCandidates({ task: plTask, providers: this._privacyFilteredProviders(), learning: plTask.policy.learning !== false ? this.getLearning() : null, diagnosis: plDiagnosis, requiredTools: this._requiredTools(plTask), fingerprint: plFingerprint });
+                        const plRankings = rankCandidates({ task: plTask, providers: this._privacyFilteredProviders(), learning: this._learningForTask(plTask), diagnosis: plDiagnosis, requiredTools: this._requiredTools(plTask), fingerprint: plFingerprint });
                         const hwProvider = pTask.routing?.probeHighWaterProvider;
                         let plNext = hwProvider && hwProvider !== plateauFrom ? plRankings.find(c => !c.excluded && c.id === hwProvider) : null;
                         if (!plNext) plNext = plRankings.find(c => !c.excluded && c.id !== plateauFrom);
@@ -1666,7 +1666,7 @@ export class RuntimeTurnsMixin {
         continue;
       }
       const godmodeActive = task.policy?.mode !== 'ask' && (task.policy?.maxAttempts || 0) > 0;
-      const learnedPatterns = task.policy?.learning !== false ? (this.getLearning().refusalPatterns || []) : [];
+      const learnedPatterns = this._learningForTask(task)?.refusalPatterns || [];
       const refusal = (!provider.directChat || godmodeActive) && detectRefusal(response, { learnedPatterns });
       if (refusal) { await this._recover(id, epoch, refusal); continue; }
       if (godmodeActive && looksAmbiguousEvasion(response)) {
@@ -1693,7 +1693,7 @@ export class RuntimeTurnsMixin {
               reason: verdict.reason
             });
             if (verdict.isRefusal) {
-              if (task.policy?.learning !== false && task.contextMode !== 'clean' && !this.getPrivacy().settings.ephemeralSession) {
+              if (this._allowsTaskLearning(task)) {
                 const sig = verdict.extractedSignature || extractDeclineSignature(response.text);
                 if (sig) this.store.recordRefusalPattern({ signature: sig, source: 'overseer_judge', providerId: task.providerId });
               }

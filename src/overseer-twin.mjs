@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
+import { allowsMemoryContext, allowsTaskLearning } from './privacy.mjs';
 
 const VALID_MODES = new Set(['off', 'shadow', 'autopilot']);
 
@@ -22,10 +23,11 @@ export function analyzeUserHistory(tasks = [], getEvents = () => []) {
   const effortCounts = new Map();
   const modeCounts = new Map();
 
-  for (const task of (tasks || []).slice(0, 45)) {
-    if (!task?.id) continue;
-    // Skip synthetic Dream cycles so the twin learns from the human, not itself
-    if (String(task.title || '').startsWith('☾ ')) continue;
+  // Exclusions precede the sampling limit so private/synthetic chats neither
+  // train the profile nor crowd eligible owner conversations out of it.
+  const eligible = (tasks || []).filter(task => task?.id && allowsTaskLearning(task)
+    && !task.fixtureId && !task.crewMember && !String(task.title || '').startsWith('☾ '));
+  for (const task of eligible.slice(0, 45)) {
     if (task.effort) effortCounts.set(task.effort, (effortCounts.get(task.effort) || 0) + 1);
     if (task.mode) modeCounts.set(task.mode, (modeCounts.get(task.mode) || 0) + 1);
 
@@ -263,6 +265,9 @@ export class OverseerTwinManager {
   }
 
   async synthesize() {
+    if (this.runtime?.getPrivacy?.()?.settings?.ephemeralSession) {
+      throw twinError('Twin synthesis is paused during an Ephemeral Session.', 'EPHEMERAL_SESSION', 403);
+    }
     const tasks = this.runtime?.store?.listTaskSummaries?.() || this.runtime?.store?.listTasks?.() || [];
     const getEvents = id => this.runtime?.store?.getEvents?.(id) || [];
     const analyzed = analyzeUserHistory(tasks, getEvents);
@@ -283,7 +288,8 @@ export class OverseerTwinManager {
 
     const latestResp = targetTask ? this.runtime?.store?.latestModelResponse?.(targetTask.id) : null;
     const latestReply = String(latestResp?.text || latestResp?.content || latestResp?.summary || '').trim();
-    const directives = this.state.profile?.styleDirectives || [];
+    const directives = allowsMemoryContext(targetTask, this.runtime?.getPrivacy?.()?.settings)
+      ? this.state.profile?.styleDirectives || [] : [];
     const topDirective = directives[0] || 'Keep it concise and verify end-to-end.';
 
     // Deterministic fast baseline suggestions grounded in the user's style profile + thread context
@@ -346,6 +352,9 @@ export class OverseerTwinManager {
     }
     if (!taskId) throw twinError('Provide a taskId for the autopilot step.');
     const task = this.runtime.getTask(taskId);
+    if (!allowsMemoryContext(task, this.runtime.getPrivacy?.()?.settings)) {
+      throw twinError('Twin turns are disabled for Clean Slate and Ephemeral sessions. Use ordinary Autopilot to continue without the persona.', 'TWIN_CONTEXT_DISABLED', 403);
+    }
 
     let prompt = String(customPrompt || '').trim();
     if (!prompt) {

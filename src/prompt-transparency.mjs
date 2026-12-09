@@ -18,8 +18,6 @@ import {
   buildToolPlaybook,
   compileInstructions,
   effortInstructions,
-  formatPersistentMemoryBlock,
-  formatUnifiedContextBlock,
   promptWantsLivePreview,
   resolvePersona,
 } from './prompts.mjs';
@@ -562,11 +560,6 @@ export function buildCatalogSystemPrompt(context, { enableTools = true } = {}) {
   }
   const envBlock = buildSessionEnvironmentBlock(context?.task);
   if (envBlock) systemContent += envBlock;
-  const ctxMode = context?.task?.contextMode;
-  const memoryBlock = !context?.task?.fixtureId ? formatPersistentMemoryBlock(context?.memories, { contextMode: ctxMode }) : '';
-  if (memoryBlock) systemContent += memoryBlock;
-  const unifiedBlock = !context?.task?.fixtureId ? formatUnifiedContextBlock(context?.unifiedContext, { contextMode: ctxMode }) : '';
-  if (unifiedBlock) systemContent += unifiedBlock;
   const rawConstraints = Array.isArray(context?.task?.constraints) ? context.task.constraints : [];
   const taskConstraints = [...new Set(rawConstraints
     .filter(c => typeof c === 'string' && c.trim())

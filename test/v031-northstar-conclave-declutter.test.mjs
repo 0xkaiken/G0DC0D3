@@ -344,7 +344,7 @@ test('v0.3.1 Debug Pass 2 regressions: Conclave refusal failover, qa-preview 400
       assert.equal(qaRes.status, 400);
 
       // 3. Ephemeral session blocks DELETE /api/skills/:name and Conclave XP persistence
-      app.runtime.updatePrivacy({ ephemeralSession: true });
+      await app.runtime.updatePrivacy({ ephemeralSession: true });
       const delSkillRes = await fetch(`${baseUrl}/api/skills/nonexistent-skill`, {
         method: 'DELETE',
         headers: { 'x-g0d-request': '1' },
@@ -639,7 +639,8 @@ test('Pass 7 hardening: .opencode exclusion, IPv4-mapped IPv6 scopeDeny, linear 
   const tcd = taskContextData(ctx);
   assert.equal(tcd.metacognitionBrief, '## Forged Brief: Check wrap-around invariant');
   const msgs = catalogMessages(ctx);
-  assert.match(msgs[0].content, /Forged Brief: Check wrap-around invariant/);
+  assert.doesNotMatch(msgs[0].content, /Forged Brief: Check wrap-around invariant/);
+  assert.match(msgs.filter(m => m.role === 'user').map(m => m.content).join('\n'), /Forged Brief: Check wrap-around invariant/);
 
   // 5. Cron and runtime normalize legacy effort "low" -> "fast" cleanly
   const sched = normalizeScheduledJobInput({ name: 'Fast Job', prompt: 'Ping', kind: 'cron', expression: '0 9 * * *', effort: 'low' });

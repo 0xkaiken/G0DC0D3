@@ -80,10 +80,11 @@ test('Unified Context mode injects memories, active projects, recent conversatio
   assert.ok(ctx.tools.some(t => t.name === 'memory.search'), 'memory.search should be advertised in unified mode');
 
   const instructions = compileInstructions(ctx);
-  assert.match(instructions, /## Persistent Memory/);
-  assert.match(instructions, /## Unified Context/);
-  assert.match(instructions, /G0DC0D3-release, obliteratus/);
-  assert.match(instructions, /Audit PR 44 clickable choices/);
+  assert.doesNotMatch(instructions, /## Persistent Memory|## Unified Context/);
+  const reference = taskContextData(ctx);
+  assert.match(reference.persistentMemories, /## Persistent Memory/);
+  assert.match(reference.unifiedContext, /G0DC0D3-release, obliteratus/);
+  assert.match(reference.unifiedContext, /Audit PR 44 clickable choices/);
 
   const nativeData = taskContextData({ ...ctx, nativePrefixStable: true });
   assert.match(nativeData.persistentMemories, /Concise replies/);
@@ -206,9 +207,11 @@ test('Deep Recall (full) unlocks expanded memory + session digest budgets across
   });
 
   const instructions = compileInstructions(ctx);
-  assert.match(instructions, /Deep Memory Item 16/, 'compileInstructions passes contextMode: full');
-  assert.match(instructions, /Session Thread 12/, 'compileInstructions passes contextMode: full to unified context');
-  assert.match(instructions, /Resolved milestone 12 in runtime pipeline/);
+  assert.doesNotMatch(instructions, /Deep Memory Item 16|Session Thread 12/);
+  const reference = taskContextData(ctx);
+  assert.match(reference.persistentMemories, /Deep Memory Item 16/, 'reference data passes contextMode: full');
+  assert.match(reference.unifiedContext, /Session Thread 12/);
+  assert.match(reference.unifiedContext, /Resolved milestone 12 in runtime pipeline/);
 
   const nativeData = taskContextData({ ...ctx, nativePrefixStable: true });
   assert.match(nativeData.persistentMemories, /Deep Memory Item 16/);

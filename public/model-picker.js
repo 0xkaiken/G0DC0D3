@@ -265,6 +265,7 @@ let pickerModels = [];
 let pickerIndex = 0;
 let pickerLoading = false;
 let pickerProviderFilter = 'all';
+let pickerVisibleLimit = 80;
 let recentModels = [];
 try { const saved = JSON.parse(localStorage.getItem('g0dc0d3.recentModels') || '[]'); if (Array.isArray(saved)) recentModels = saved.filter(id => typeof id === 'string').slice(0, 5); } catch {}
 
@@ -284,7 +285,7 @@ function modelEligibilityReason(p, task) {
   const isAirgapOn = Boolean(state.privacy?.settings?.localOnly);
   const isLocalModel = p.tier === 'local' || p.kind === 'local' || p.id?.startsWith('ollama:') || p.id?.startsWith('local:');
   if (isAirgapOn && !isLocalModel) return 'Airgap blocked';
-  const isConversation = !task || task.workspaceKind === 'conversation';
+  const isConversation = task ? task.workspaceKind === 'conversation' : !pendingProject;
   if (!isConversation && catalogId(p.id)) return 'Chats only';
   if (!isConversation && (p.capabilities?.tools === false || p.supportsFunctionCalling === false)) return 'No tool support';
   return '';
@@ -294,9 +295,14 @@ function pickerTask() { return pickerScope && selectedData?.task?.id === pickerS
 function selectableModels(task) {
   const configured = state.providers.filter(p => p.available !== false && (task?.fixtureId || p.kind !== 'scripted'));
   const configuredIds = new Set(configured.map(p => p.id));
-  const catalog = !task || task.workspaceKind === 'conversation'
-    ? veniceCatalog.models.filter(m => m && m.available !== false)
-    : [];
+  const isProject = task ? task.workspaceKind !== 'conversation' : Boolean(pendingProject);
+  const catalog = veniceCatalog.models.filter(m => m && m.available !== false).flatMap(m => {
+    if (!isProject) return [m];
+    // Direct catalog aliases are chat-only in the runtime. Project selections
+    // use the existing add-model route and the same connected Venice account.
+    if (configured.some(p => /venice/i.test(p.id) && p.model === m.model)) return [];
+    return [{ ...m, id: 'venice:' + m.model.replaceAll('/', '-'), kind: 'http', catalogAdd: true, catalogProvider: 'venice' }];
+  });
   // The catalog and configured Venice connections can refer to the same model.
   const catalogModels = new Set(catalog.map(model => model.model));
   // Hide bare CLI subscription alias when per-model entries (e.g. codex-cli:gpt-5.4) are already present,
@@ -557,6 +563,7 @@ function renderModelPicker() {
   const pendingNext = task && Array.isArray(task.pendingProviders) && task.pendingProviders.length ? task.pendingProviders[0] : null;
   const selected = pendingNext || task?.providerId || newConversationProviders()[0];
   const previous = pickerModels[pickerIndex]?.id;
+  const initialRender = pickerModels.length === 0;
   const rawQuery = $('#model-picker-search').value.trim();
   const query = rawQuery.toLowerCase();
   const models = selectableModels(task);
@@ -624,8 +631,7 @@ function renderModelPicker() {
     }
   }
   const totalMatches = matched.length;
-  const maxVisible = 80;
-  pickerModels = matched.slice(0, maxVisible);
+  pickerModels = matched.slice(0, pickerVisibleLimit);
   const lock = modelSelectionLock(task);
   setText('#model-picker-scope', `${task ? 'This chat' : 'New chats'} · ${prioMode === 'godmode' ? '✦ GODMODƎ' : '◈ Regular'}`);
   setText('#model-picker-count', pickerLoading ? 'Loading…' : `${totalMatches} ${totalMatches === 1 ? 'model' : 'models'}`);
@@ -700,7 +706,7 @@ function renderModelPicker() {
     return `<div class="model-picker-row${isPinned ? ' is-pinned' : ''}${ineligibleReason ? ' is-ineligible' : ''}" draggable="${canDrag ? 'true' : 'false'}" data-picker-row-id="${escapeHTML(p.id)}">${canDrag ? '<span class="model-picker-drag" aria-hidden="true" title="Drag to reorder priority">⋮⋮</span>' : ''}<button type="button" id="model-picker-option-${i}" class="model-picker-option ${p.catalogAdd ? 'is-catalog-add' : ''}${ineligibleReason ? ' is-ineligible' : ''}" role="option" aria-selected="${p.id === selected}" aria-disabled="${ineligibleReason ? 'true' : 'false'}" data-pick-model="${escapeHTML(p.id)}" ${lock || routeBusy || ineligibleReason ? 'disabled' : ''}><span class="model-picker-brand" aria-hidden="true" ${brandName ? `title="${escapeHTML(brandName)}"` : ''}>${brandIcon}</span><span class="model-picker-name"><strong>${escapeHTML(name)}</strong><small>${escapeHTML(detail)}</small></span><span class="model-picker-check ${p.catalogAdd ? 'is-add' : ''}" aria-hidden="true" ${badgeTitle ? `title="${escapeHTML(badgeTitle)}"` : ''}>${badge}</span></button>${pinBtn}</div>`;
   }).join('');
   const overflowNote = totalMatches > pickerModels.length
-    ? `<p class="model-picker-empty model-picker-more">Showing top ${pickerModels.length} of ${totalMatches} models — type to filter…</p>`
+    ? `<p class="model-picker-empty model-picker-more">Showing ${pickerModels.length} of ${totalMatches} models. <button type="button" class="text-button" data-picker-more>Show ${Math.min(80, totalMatches - pickerModels.length)} more</button></p>`
     : '';
   const emptyPickerHtml = pickerLoading
     ? '<p class="model-picker-empty">Loading connected models…</p>'
@@ -718,7 +724,7 @@ function renderModelPicker() {
     resultsEl.scrollTop = prevScroll;
   }
   highlightPickerModel(Math.max(0, pickerModels.findIndex(p => p.id === previous)));
-  requestAnimationFrame(() => {
+  if (initialRender) requestAnimationFrame(() => {
     $('#model-picker-results [aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   });
   positionModelPicker();
@@ -730,6 +736,8 @@ async function openModelPicker(scope = selectedId, anchor = document.activeEleme
   pickerReturnFocus = anchor;
   pickerModels = [];
   pickerIndex = 0;
+  pickerProviderFilter = 'all';
+  pickerVisibleLimit = 80;
   $('#model-picker-search').value = '';
   setText('#model-picker-error', '');
   pickerLoading = true;
@@ -750,6 +758,16 @@ async function openModelPicker(scope = selectedId, anchor = document.activeEleme
   renderModelPicker();
 }
 $('#model-picker-results')?.addEventListener('click', event => {
+  if (event.target.closest('[data-picker-more]')) {
+    const previousCount = pickerModels.length;
+    pickerVisibleLimit += 80;
+    renderModelPicker();
+    highlightPickerModel(previousCount);
+    const next = $$('#model-picker-results [data-pick-model]')[previousCount];
+    next?.scrollIntoView({ block: 'nearest' });
+    next?.focus({ preventScroll: true });
+    return;
+  }
   if (event.target.closest('[data-picker-reset-filter]')) {
     pickerProviderFilter = 'all';
     pickerIndex = 0;
@@ -884,6 +902,7 @@ async function choosePickerModel(id) {
         if (Array.isArray(result.connectedApiProviders)) state.connectedApiProviders = result.connectedApiProviders;
         await refresh();
         if (entry.catalogProvider === 'openrouter') await loadOpenRouterCatalog();
+        else if (entry.catalogProvider === 'venice') await loadVeniceCatalog();
         else if (Object.hasOwn(directCatalogs, entry.catalogProvider)) await loadDirectProviderCatalog(entry.catalogProvider);
       } finally {
         routeBusy = false;
@@ -904,7 +923,7 @@ async function choosePickerModel(id) {
   } catch (error) { setText('#model-picker-error',error.message); positionModelPicker(); }
 }
 
-$('#model-picker-search').addEventListener('input', () => {pickerModels = []; renderModelPicker();});
+$('#model-picker-search').addEventListener('input', () => {pickerModels = []; pickerVisibleLimit = 80; renderModelPicker();});
 $('#model-picker').addEventListener('keydown', event => {
   if (!['ArrowDown','ArrowUp','Enter'].includes(event.key) || !event.target.closest('#model-picker-search, #model-picker-results')) return;
   if (event.key === 'Enter') {

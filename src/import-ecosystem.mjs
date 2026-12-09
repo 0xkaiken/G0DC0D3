@@ -155,7 +155,7 @@ export async function discoverEcosystem({ homeDir = os.homedir() } = {}) {
   };
 }
 
-export async function importEcosystem({ dataDir, homeDir = os.homedir(), skillNames = null, includeMcp = true } = {}) {
+export async function importEcosystem({ dataDir, homeDir = os.homedir(), skillNames = null, includeMcp = true, mcpRegistry = null } = {}) {
   if (!dataDir) throw new Error('dataDir is required');
   const discovered = await discoverEcosystem({ homeDir });
   const wanted = Array.isArray(skillNames) ? new Set(skillNames) : null;
@@ -174,7 +174,7 @@ export async function importEcosystem({ dataDir, homeDir = os.homedir(), skillNa
 
   let importedMcpCount = 0;
   if (includeMcp && discovered._fullMcp.length) {
-    const servers = await loadMcpServers(dataDir);
+    const servers = mcpRegistry ? Object.create(null) : await loadMcpServers(dataDir);
     for (const srv of discovered._fullMcp) {
       let cleanName;
       try { cleanName = sanitizeMcpName(srv.name); } catch { continue; }
@@ -194,7 +194,8 @@ export async function importEcosystem({ dataDir, homeDir = os.homedir(), skillNa
       importedMcpCount += 1;
     }
     if (importedMcpCount > 0) {
-      await persistMcpServers(dataDir, servers);
+      if (mcpRegistry) importedMcpCount = await mcpRegistry.import(Object.values(servers));
+      else await persistMcpServers(dataDir, servers);
     }
   }
 

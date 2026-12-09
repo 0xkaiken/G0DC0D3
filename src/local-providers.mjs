@@ -1,5 +1,5 @@
 import { promises as fs, constants as fsConstants } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import { HttpProvider } from './providers.mjs';
 import { sanitizeDefaultParameters } from './providers-http.mjs';
@@ -56,13 +56,23 @@ export const LOCAL_STACK_PRESETS = Object.freeze([
   },
   {
     id: 'mlx',
-    name: 'MLX (Apple Silicon)',
+    name: 'MLX-LM (Apple Silicon)',
     baseUrl: 'http://127.0.0.1:8081/v1',
     probeUrl: 'http://127.0.0.1:8081/v1/models',
     probeKind: 'openai',
     placeholder: 'mlx-community/Qwen3-Coder-30B-A3B-4bit',
     supportsHfPull: false,
     launchHint: 'mlx_lm.server --model <org>/<repo> --port 8081'
+  },
+  {
+    id: 'mlx-vlm',
+    name: 'MLX-VLM (Apple Silicon)',
+    baseUrl: 'http://127.0.0.1:8083/v1',
+    probeUrl: 'http://127.0.0.1:8083/v1/models',
+    probeKind: 'openai',
+    placeholder: 'mlx-community/Qwen3.5-4B-4bit',
+    supportsHfPull: false,
+    launchHint: 'mlx_vlm.server --model <org>/<repo> --port 8083'
   },
   {
     id: 'tgi',
@@ -164,6 +174,7 @@ export function inferStackFromUrl(baseUrl) {
     if (port === '8000') return 'vllm';
     if (port === '8081') return 'mlx';
     if (port === '8082') return 'tgi';
+    if (port === '8083') return 'mlx-vlm';
     if (port === '30000') return 'sglang';
     if (port === '1337') return 'jan';
     if (port === '8080') return 'llamacpp';
@@ -287,6 +298,7 @@ export function normalizeHuggingFaceRef(raw, opts = {}) {
       llamacpp: llamaCmd,
       vllm: `vllm serve ${repoPart}${revision ? ` --revision ${revision}` : ''} --port 8000 --enable-auto-tool-choice`,
       mlx: `mlx_lm.server --model ${repoPart} --port 8081`,
+      'mlx-vlm': `mlx_vlm.server --model ${repoPart} --port 8083`,
       tgi: `text-generation-launcher --model-id ${repoPart}${revision ? ` --revision ${revision}` : ''} --port 8082`
     }
   };
@@ -372,8 +384,15 @@ function normalizeLocalInput(body = {}) {
     }
     apiKey = body.apiKey.trim() || null;
   }
-  const rawMaxOut = Number(body.maxOutputTokens);
-  const maxOutputTokens = Number.isFinite(rawMaxOut) && rawMaxOut >= 512 && rawMaxOut <= 65536 ? Math.round(rawMaxOut) : 8192;
+  const outputLimit = (value, fallback) => {
+    if (value === undefined) return fallback;
+    const numeric = Number(value);
+    if (!Number.isInteger(numeric) || numeric < 512 || numeric > 65536) throw fault('Local output limits must be integers from 512 to 65536.');
+    return numeric;
+  };
+  const maxOutputTokensCeiling = outputLimit(body.maxOutputTokensCeiling, 65536);
+  const maxOutputTokens = outputLimit(body.maxOutputTokens, Math.min(8192, maxOutputTokensCeiling));
+  if (maxOutputTokens > maxOutputTokensCeiling) throw fault('Initial output tokens cannot exceed the configured ceiling.');
   const contextWindow = sanitizeContextWindow(body.contextWindow ?? body.context_length ?? body.n_ctx ?? body.max_model_len);
   const recommendedParameters = sanitizeDefaultParameters(body.recommendedParameters || body.defaultParameters);
   const slug = model.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'model';
@@ -386,9 +405,11 @@ function normalizeLocalInput(body = {}) {
     tier,
     stack,
     maxOutputTokens,
+    maxOutputTokensCeiling,
     ...(contextWindow ? { contextWindow } : {}),
     ...(recommendedParameters ? { recommendedParameters } : {}),
     apiKey,
+    remoteInference: body.remoteInference === true,
     createdAt: new Date().toISOString()
   };
 }
@@ -402,9 +423,13 @@ function publicEntry(entry) {
     tier: entry.tier,
     stack: entry.stack || inferStackFromUrl(entry.baseUrl),
     maxOutputTokens: entry.maxOutputTokens || 8192,
+    maxOutputTokensCeiling: entry.maxOutputTokensCeiling || 65536,
     ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
     ...(entry.recommendedParameters ? { recommendedParameters: entry.recommendedParameters } : {}),
     hasApiKey: Boolean(entry.apiKey),
+    credentialStorage: entry.credentialStorage || 'none',
+    reconnectRequired: Boolean(entry.requiresApiKey && !entry.apiKey),
+    remoteInference: entry.remoteInference === true || (entry.stack === 'ollama' && /(?:^|[-:])cloud$/i.test(entry.model)),
     networkClass: isLoopbackUrl(entry.baseUrl) ? 'loopback' : isPrivateLanUrl(entry.baseUrl) ? 'lan' : 'remote',
     createdAt: entry.createdAt || null
   };
@@ -665,38 +690,61 @@ async function readSavedFileSafe(filename) {
   }
 }
 
-export async function createLocalProviderManager({ dataDir, providers, fetchImpl = fetch } = {}) {
+export async function createLocalProviderManager({ dataDir, providers, keychain, fetchImpl = fetch } = {}) {
   const filename = dataDir ? path.join(dataDir, 'local-providers.json') : null;
   const entries = new Map();
   let saveQueue = Promise.resolve();
+  let mutationQueue = Promise.resolve();
+  const serialize = operation => {
+    const result = mutationQueue.then(operation, operation);
+    mutationQueue = result.catch(() => {});
+    return result;
+  };
+  const credentialRef = entry => 'local_' + createHash('sha256').update(entry.baseUrl + '\0' + entry.model).digest('hex').slice(0, 32);
+  const credentialRecord = entry => ({ key: entry.apiKey, baseUrl: entry.baseUrl, model: entry.model });
+  const verifiedRecord = (entry, record) => record?.baseUrl === entry.baseUrl && record?.model === entry.model
+    && typeof record.key === 'string' && record.key.length > 0 && record.key.length <= 512 && !/[\x00-\x1f\x7f]/.test(record.key);
+  const persistCredential = async entry => {
+    const ref = credentialRef(entry);
+    await keychain.write(ref, credentialRecord(entry));
+    const verified = await keychain.read(ref);
+    if (!verifiedRecord(entry, verified) || verified.key !== entry.apiKey) throw fault('Credential store could not verify the local API key. Reconnect after unlocking your credential store.', 503);
+    entry.credentialRef = ref;
+    entry.credentialStorage = 'keychain';
+  };
+  const savedEntry = entry => {
+    const { apiKey, credentialStorage, ...metadata } = entry;
+    // Preserve an existing legacy key until verified migration. Never write a
+    // new plaintext key: without an OS store, newly supplied keys are session-only.
+    return { ...metadata, ...(credentialStorage === 'legacy-file' && apiKey ? { apiKey } : {}), requiresApiKey: Boolean(entry.requiresApiKey || apiKey) };
+  };
 
-  const isLocalReasoningModel = (m) => /(?:qwen[-_.]?[34]|deepseek[-_.]?r1|qwq|thinking|reasoning|glm[-_.]?5|kimi[-_.]?k2|obliterat)/i.test(String(m || ''));
   const buildProvider = (entry) => {
-    const baseMaxOut = Math.max(16384, entry.maxOutputTokens || 16384);
-    const effectiveMaxOut = isLocalReasoningModel(entry.model) ? Math.max(24576, baseMaxOut) : baseMaxOut;
     return new HttpProvider({
       id: entry.id,
       label: entry.label,
       protocol: 'openai-chat',
       baseUrl: entry.baseUrl,
       model: entry.model,
+      inferenceStack: entry.stack,
+      remoteInference: entry.remoteInference,
       ...(entry.apiKey ? { credential: entry.apiKey } : { apiKeyEnv: undefined }),
       tier: entry.tier || 'local',
       allowPrivateHttp: true,
       timeoutMs: 900000,
-      maxOutputTokens: effectiveMaxOut,
-      maxOutputTokensCeiling: Math.max(65536, effectiveMaxOut),
+      maxOutputTokens: entry.maxOutputTokens,
+      maxOutputTokensCeiling: entry.maxOutputTokensCeiling,
       ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
       ...(entry.recommendedParameters ? { defaultParameters: entry.recommendedParameters } : {}),
     });
   };
 
-  const save = () => {
+  const save = (snapshot = entries) => {
     if (!filename) return Promise.resolve();
     const run = async () => {
       await fs.mkdir(path.dirname(filename), { recursive: true, mode: 0o700 });
       const tmp = `${filename}.${randomUUID()}.tmp`;
-      const payload = { version: 1, providers: [...entries.values()] };
+      const payload = { version: 2, providers: [...snapshot.values()].map(savedEntry) };
       try {
         await fs.writeFile(tmp, JSON.stringify(payload, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
         await fs.rename(tmp, filename);
@@ -709,18 +757,39 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
     return next;
   };
 
-  // Restore persisted local providers on startup
+  // Restore credentials only from their bound endpoint/model record. A missing
+  // session key leaves the saved connection visible but unavailable for routing.
   if (filename) {
     const raw = await readSavedFileSafe(filename);
     const saved = Array.isArray(raw?.providers) ? raw.providers : [];
+    const migratedEntries = [];
     for (const item of saved.slice(0, MAX_LOCAL_MODELS)) {
       try {
         const entry = normalizeLocalInput(item);
         if (item.createdAt) entry.createdAt = item.createdAt;
-        const provider = buildProvider(entry);
+        entry.requiresApiKey = Boolean(item.requiresApiKey || entry.apiKey || item.credentialRef);
+        entry.credentialStorage = entry.apiKey ? 'legacy-file' : entry.requiresApiKey ? 'unavailable' : 'none';
+        if (entry.apiKey && keychain) {
+          try { await persistCredential(entry); migratedEntries.push(entry); } catch { /* Keep the legacy record recoverable. */ }
+        } else if (item.credentialRef === credentialRef(entry)) {
+          entry.credentialRef = item.credentialRef;
+          if (keychain) {
+            try {
+              const record = await keychain.read(entry.credentialRef);
+              if (verifiedRecord(entry, record)) { entry.apiKey = record.key; entry.credentialStorage = 'keychain'; }
+            } catch { /* A locked/revoked store requires reconnecting, never an unauthenticated fallback. */ }
+          }
+        }
         entries.set(entry.id, entry);
-        if (!providers.has(entry.id)) providers.set(entry.id, provider);
+        if (!providers.has(entry.id) && (!entry.requiresApiKey || entry.apiKey)) providers.set(entry.id, buildProvider(entry));
       } catch {}
+    }
+    if (migratedEntries.length) {
+      try { await save(); }
+      catch {
+        // On-disk plaintext was not removed; do not claim migration completed.
+        for (const entry of migratedEntries) entry.credentialStorage = 'legacy-file';
+      }
     }
   }
 
@@ -738,25 +807,34 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
       };
     },
 
-    async register(input) {
+    register(input) { return serialize(async () => {
       const entry = normalizeLocalInput(input);
       // Only carry over existing saved apiKey when updating the EXACT SAME baseUrl (prevents cross-origin token leak!)
       const existing = entries.get(entry.id);
+      if (existing?.baseUrl === entry.baseUrl) {
+        if (input.maxOutputTokens === undefined) entry.maxOutputTokens = existing.maxOutputTokens;
+        if (input.maxOutputTokensCeiling === undefined) entry.maxOutputTokensCeiling = existing.maxOutputTokensCeiling;
+        if (entry.maxOutputTokens > entry.maxOutputTokensCeiling) {
+          if (input.maxOutputTokens !== undefined) throw fault('Initial output tokens cannot exceed the configured ceiling.');
+          entry.maxOutputTokens = entry.maxOutputTokensCeiling;
+        }
+      }
       if (!entry.apiKey && input.keepExistingApiKey !== false && existing?.apiKey && existing.baseUrl === entry.baseUrl && input.apiKey === undefined) {
         entry.apiKey = existing.apiKey;
       }
+      if (!entry.recommendedParameters && input.recommendedParameters === undefined && input.defaultParameters === undefined && existing?.baseUrl === entry.baseUrl && existing.recommendedParameters) entry.recommendedParameters = existing.recommendedParameters;
       if (!entry.contextWindow && existing?.contextWindow && existing.baseUrl === entry.baseUrl) {
         entry.contextWindow = existing.contextWindow;
       }
+      if (existing?.baseUrl === entry.baseUrl && existing.remoteInference) entry.remoteInference = true;
       // Best-effort auto-detect loaded n_ctx / max_model_len / num_ctx for loopback/LAN servers when not explicitly provided
-      if (!entry.contextWindow && (isLoopbackUrl(entry.baseUrl) || isPrivateLanUrl(entry.baseUrl))) {
+      if ((!entry.contextWindow || entry.stack === 'ollama') && (isLoopbackUrl(entry.baseUrl) || isPrivateLanUrl(entry.baseUrl))) {
         const cleanBase = entry.baseUrl.replace(/\/+$/, '');
         const origin = cleanBase.replace(/\/v1$/i, '');
         const hdrs = { accept: 'application/json', ...(entry.apiKey ? { authorization: `Bearer ${entry.apiKey}` } : {}) };
         const probeUrls = [
-          { url: `${cleanBase}/models`, method: 'GET' },
-          { url: `${origin}/props`, method: 'GET' },
           ...(entry.stack === 'ollama' ? [{ url: `${origin}/api/show`, method: 'POST', body: JSON.stringify({ name: entry.model }) }] : []),
+          ...(!entry.contextWindow ? [{ url: `${cleanBase}/models`, method: 'GET' }, { url: `${origin}/props`, method: 'GET' }] : []),
         ];
         for (const p of probeUrls) {
           const ac = new AbortController();
@@ -773,21 +851,48 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
             if (!j) continue;
             const list = Array.isArray(j.data) ? j.data : (Array.isArray(j.models) ? j.models : []);
             const matched = list.find(m => String(m?.id || m?.name || m?.model || '').trim() === entry.model);
+            if (j.remote_model || j.remote_host || matched?.remote_model || matched?.remote_host) entry.remoteInference = true;
             const detected = extractContextWindow(matched) || extractContextWindow(j);
-            if (detected) { entry.contextWindow = detected; break; }
+            if (detected && !entry.contextWindow) entry.contextWindow = detected;
+            if (entry.contextWindow) break;
           } catch {} finally { clearTimeout(t); }
         }
       }
       if (!entries.has(entry.id) && entries.size >= MAX_LOCAL_MODELS) {
         throw fault(`At most ${MAX_LOCAL_MODELS} local models can be saved.`);
       }
-      // Instantiate new provider BEFORE closing the previous one so a rejected update never destroys an active provider.
+      entry.createdAt = existing?.createdAt || entry.createdAt;
+      entry.requiresApiKey = Boolean(entry.apiKey || (existing?.requiresApiKey && existing.baseUrl === entry.baseUrl && input.apiKey === undefined && input.keepExistingApiKey !== false));
+      entry.credentialStorage = entry.apiKey ? 'session' : entry.requiresApiKey ? 'unavailable' : 'none';
+      if (!entry.apiKey && entry.requiresApiKey && existing?.credentialRef && existing.baseUrl === entry.baseUrl) entry.credentialRef = existing.credentialRef;
+      // Construct before mutating durable state or closing the previous provider.
       const provider = buildProvider(entry);
+      let previousRecord = null;
+      let writtenRef = null;
+      try {
+        if (entry.apiKey && keychain && filename) {
+          const ref = credentialRef(entry);
+          previousRecord = await keychain.read(ref);
+          writtenRef = ref;
+          await persistCredential(entry);
+        } else if (entry.apiKey && existing?.credentialStorage === 'legacy-file' && existing.apiKey === entry.apiKey && existing.baseUrl === entry.baseUrl) {
+          entry.credentialStorage = 'legacy-file';
+        }
+        const nextEntries = new Map(entries).set(entry.id, entry);
+        await save(nextEntries);
+      } catch (err) {
+        provider.close?.();
+        if (writtenRef) {
+          try { if (previousRecord) await keychain.write(writtenRef, previousRecord); else await keychain.delete?.(writtenRef); } catch {}
+        }
+        throw err;
+      }
       const prev = providers.get(entry.id);
-      providers.set(entry.id, provider);
       entries.set(entry.id, entry);
+      if (entry.requiresApiKey && !entry.apiKey) { provider.close?.(); providers.delete(entry.id); }
+      else providers.set(entry.id, provider);
       if (prev && prev !== provider) prev.close?.();
-      await save();
+      if (existing?.credentialRef && existing.credentialRef !== entry.credentialRef) await Promise.resolve(keychain?.delete?.(existing.credentialRef)).catch(() => {});
       return {
         id: entry.id,
         registered: [entry.id],
@@ -800,19 +905,28 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
           tier: provider.tier,
         },
       };
-    },
+    }); },
 
-    async remove(id) {
+    remove(id) { return serialize(async () => {
       const key = String(id || '').trim();
       if (!key.startsWith('local:')) throw fault('Only local: providers can be removed here.');
-      const existed = entries.delete(key) || providers.has(key);
-      const prev = providers.get(key);
-      if (prev) prev.close?.();
+      const existing = entries.get(key);
+      if (!existing && !providers.has(key)) throw fault('Local provider not found.', 404);
+      const nextEntries = new Map(entries);
+      nextEntries.delete(key);
+      // Remove the stored secret first; a refusal keeps the connection available
+      // for retry instead of silently leaving an orphaned credential.
+      if (existing?.credentialRef && keychain?.delete) await keychain.delete(existing.credentialRef);
+      try { await save(nextEntries); }
+      catch (err) {
+        if (existing?.apiKey && existing.credentialRef && keychain) await Promise.resolve(keychain.write(existing.credentialRef, credentialRecord(existing))).catch(() => {});
+        throw err;
+      }
+      entries.delete(key);
+      providers.get(key)?.close?.();
       providers.delete(key);
-      if (!existed) throw fault('Local provider not found.', 404);
-      await save();
       return { removed: key };
-    },
+    }); },
 
     async discover({ customBaseUrl = '', customApiKey = '', timeoutMs = DEFAULT_DISCOVER_TIMEOUT_MS, privacy = null, onlyCustom = false } = {}) {
       const cleanKey = typeof customApiKey === 'string' && !/[\x00-\x1f\x7f]/.test(customApiKey) ? customApiKey.trim().slice(0, 512) : '';

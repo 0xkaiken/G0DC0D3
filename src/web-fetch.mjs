@@ -3,8 +3,10 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import zlib from 'node:zlib';
-import { DEFAULT_PRIVACY_SETTINGS, checkTargetScope, environmentSecrets, redactOutboundText } from './privacy.mjs';
+import { DEFAULT_PRIVACY_SETTINGS, checkTargetScope, environmentSecrets, redactOutboundText, withPolicySignal } from './privacy.mjs';
 import { APP_VERSION } from './version.mjs';
+import { decodeMappedIpv4, isPrivateIp } from './network-addresses.mjs';
+export { decodeMappedIpv4, isPrivateIp } from './network-addresses.mjs';
 
 const MAX_REDIRECTS = 3;
 const MAX_RESPONSE_BYTES = 512 * 1024;
@@ -13,91 +15,6 @@ const HARD_MAX_CHARS = 24000;
 
 function fault(code, message) {
   return Object.assign(new Error(message), { code });
-}
-
-function parseIpv6Groups(raw) {
-  let s = String(raw || '').toLowerCase().replace(/^\[|\]$/g, '');
-  const zoneIdx = s.indexOf('%');
-  if (zoneIdx >= 0) s = s.slice(0, zoneIdx);
-  if (!net.isIPv6(s)) return null;
-  // Convert trailing IPv4 dotted quad into two 16-bit hex groups
-  const lastColon = s.lastIndexOf(':');
-  if (lastColon >= 0 && s.slice(lastColon + 1).includes('.')) {
-    const v4 = s.slice(lastColon + 1);
-    if (!net.isIPv4(v4)) return null;
-    const [a, b, c, d] = v4.split('.').map(Number);
-    s = `${s.slice(0, lastColon)}:${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
-  }
-  const halves = s.split('::');
-  if (halves.length > 2) return null;
-  const left = halves[0] ? halves[0].split(':') : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
-  const missing = halves.length === 2 ? 8 - left.length - right.length : 0;
-  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
-  const full = [...left, ...Array(missing).fill('0'), ...right];
-  if (full.length !== 8) return null;
-  const groups = full.map(g => parseInt(g, 16));
-  return groups.some(n => Number.isNaN(n) || n < 0 || n > 0xffff) ? null : groups;
-}
-
-function groupsToIpv4(hi, lo) {
-  return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
-}
-
-export function decodeMappedIpv4(ip) {
-  const s = String(ip || '').toLowerCase().replace(/^\[|\]$/g, '');
-  const groups = parseIpv6Groups(s);
-  if (!groups) return null;
-  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
-  // ::ffff:0:0/96 (IPv4-mapped) or ::/96 (IPv4-compatible, excluding :: and ::1)
-  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && (g5 === 0xffff || (g5 === 0 && (g6 !== 0 || g7 > 1)))) {
-    return groupsToIpv4(g6, g7);
-  }
-  // ::ffff:0:0:0/96 (RFC 2765 IPv4-translated)
-  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
-    return groupsToIpv4(g6, g7);
-  }
-  // 64:ff9b::/96 (NAT64 well-known) is blocked unconditionally in isPrivateIp below.
-  return null;
-}
-
-export function isPrivateIp(ip) {
-  const raw = String(ip || '').toLowerCase().replace(/^\[|\]$/g, '');
-  const groupsPre = parseIpv6Groups(raw);
-  if (groupsPre && groupsPre[0] === 0x0064 && groupsPre[1] === 0xff9b) return true; // NAT64 well-known & local-use
-  const mapped = decodeMappedIpv4(raw);
-  const cleaned = mapped || raw;
-  if (net.isIPv4(cleaned)) {
-    const parts = cleaned.split('.').map(Number);
-    if (parts.length !== 4 || parts.some(Number.isNaN)) return true;
-    const [a, b, c] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-    if (a === 198 && (b === 18 || b === 19)) return true; // RFC 2544 benchmarking / VPN proxies
-    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // IETF protocol / TEST-NET-1
-    if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
-    if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
-    if (a >= 224) return true; // Multicast / reserved
-    return false;
-  }
-  const groups = groupsPre;
-  if (groups) {
-    const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
-    if (groups.every(g => g === 0)) return true; // ::
-    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 1) return true; // ::1
-    if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true; // RFC 6666 discard-only 100::/64
-    if (g0 === 0x2002) return true; // RFC 3056 6to4 (embeds arbitrary IPv4)
-    if (g0 === 0x2001 && (g1 === 0x0db8 || g1 === 0x0000 || g1 === 0x0002 || (g1 >= 0x0010 && g1 <= 0x002f))) return true; // Documentation / Teredo / Benchmarking / ORCHID
-    if ((g0 & 0xfe00) === 0xfc00) return true; // ULA fc00::/7
-    if ((g0 & 0xffc0) === 0xfe80) return true; // Link-local fe80::/10
-    if ((g0 & 0xffc0) === 0xfec0) return true; // Deprecated site-local fec0::/10
-    if ((g0 & 0xff00) === 0xff00) return true; // Multicast ff00::/8
-    return false;
-  }
-  return true;
 }
 
 async function readBoundedResponseBuffer(res, maxBytes = MAX_RESPONSE_BYTES) {
@@ -310,7 +227,8 @@ function pinnedHttpGet(targetUrl, { headers, signal, maxBytes = MAX_RESPONSE_BYT
   });
 }
 
-export async function safeWebFetch({ url, maxChars = DEFAULT_MAX_CHARS } = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, signal, fetchImpl = fetch, lookup = dns.lookup } = {}) {
+export async function safeWebFetch({ url, maxChars = DEFAULT_MAX_CHARS } = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, signal, policySignal, fetchImpl = fetch, lookup = dns.lookup } = {}) {
+  signal = withPolicySignal(signal, policySignal);
   const boundedMax = Math.max(256, Math.min(HARD_MAX_CHARS, Number(maxChars) || DEFAULT_MAX_CHARS));
   if (privacy?.localOnly) {
     onOutbound?.({ providerId: 'web.fetch', host: String(url || '').slice(0, 120), protocol: 'http', zdrClass: 'web-fetch', zdrFlags: [], secretsRedacted: 0, blocked: true, reason: 'Blocked by Local-Only privacy mode.' });
@@ -412,47 +330,64 @@ function decodeHtmlEntities(str) {
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&#x27;/gi, "'")
+    .replace(/&apos;|&#39;|&#x27;/gi, "'")
     .replace(/&nbsp;/gi, ' ')
-    .replace(/&#(\d+);/g, (_, n) => {
-      const code = Number(n);
+    .replace(/&#(x[0-9a-f]+|\d+);/gi, (_, n) => {
+      const code = /^x/i.test(n) ? parseInt(n.slice(1), 16) : Number(n);
       return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : '';
     });
 }
 
+function htmlAttribute(attrs, name) {
+  // Attribute order, quote style and extra class tokens vary between provider templates.
+  for (const match of attrs.matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g)) {
+    if (match[1].toLowerCase() === name) return decodeHtmlEntities(match[2] ?? match[3] ?? match[4] ?? '');
+  }
+  return '';
+}
+
+function hasHtmlClass(attrs, name) {
+  return htmlAttribute(attrs, 'class').split(/\s+/).includes(name);
+}
+
 function unwrapSearchHref(rawHref) {
-  const cleaned = decodeHtmlEntities(rawHref).trim();
   try {
-    const u = new URL(cleaned.startsWith('//') ? 'https:' + cleaned : cleaned, 'https://html.duckduckgo.com');
-    const uddg = u.searchParams.get('uddg');
-    if (uddg && /^https?:\/\//i.test(uddg)) return uddg;
-    if (/^https?:\/\//i.test(u.href) && !u.hostname.endsWith('duckduckgo.com')) return u.href;
-  } catch {}
-  return /^https?:\/\//i.test(cleaned) ? cleaned : '';
+    const u = new URL(rawHref, 'https://html.duckduckgo.com');
+    const providerHost = u.hostname === 'duckduckgo.com' || u.hostname.endsWith('.duckduckgo.com');
+    const isRedirect = providerHost && /^\/l\/?$/.test(u.pathname);
+    const target = isRedirect ? new URL(u.searchParams.get('uddg') || '') : u;
+    return ['http:', 'https:'].includes(target.protocol) && !target.username && !target.password && target.href.length <= 2048 ? target.href : '';
+  } catch { return ''; }
 }
 
 export function parseDuckDuckGoHtml(html, limit = 6) {
   const results = [];
+  const seen = new Set();
   const raw = String(html || '');
-  const blocks = raw.split(/class="result\b[^"]*"/i).slice(1);
-  for (const block of blocks) {
-    if (results.length >= limit) break;
-    const linkMatch = /class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(block)
-      || /href="([^"]+)"[^>]*class="result__a"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
-    if (!linkMatch) continue;
-    const url = unwrapSearchHref(linkMatch[1]);
-    const title = decodeHtmlEntities(linkMatch[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
-    if (!url || !title) continue;
-    const snipMatch = /class="result__snippet"[^>]*>([\s\S]*?)<\/(?:a|div|span)>/i.exec(block);
-    const snippet = snipMatch
-      ? decodeHtmlEntities(snipMatch[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 420)
-      : '';
-    results.push({ title: title.slice(0, 200), url: url.slice(0, 1024), snippet });
+  const links = [...raw.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)]
+    .filter(match => hasHtmlClass(match[1], 'result__a'));
+  for (let i = 0; i < links.length && results.length < limit; i++) {
+    const link = links[i];
+    const url = unwrapSearchHref(htmlAttribute(link[1], 'href'));
+    const title = decodeHtmlEntities(link[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    if (!url || !title || seen.has(url)) continue;
+    const tail = raw.slice(link.index + link[0].length, links[i + 1]?.index ?? raw.length);
+    let snippet = '';
+    for (const tag of tail.matchAll(/<(a|div|span)\b([^>]*)>/gi)) {
+      if (!hasHtmlClass(tag[2], 'result__snippet')) continue;
+      const rest = tail.slice(tag.index + tag[0].length);
+      const end = rest.search(new RegExp(`</${tag[1]}\\s*>`, 'i'));
+      if (end >= 0) snippet = decodeHtmlEntities(rest.slice(0, end).replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 420);
+      break;
+    }
+    seen.add(url);
+    results.push({ title: title.slice(0, 200), url, snippet });
   }
   return results;
 }
 
-export async function safeWebSearch({ query, limit = 6 } = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, signal, extraSecrets = [], fetchImpl = fetch } = {}) {
+export async function safeWebSearch({ query, limit = 6 } = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, signal, policySignal, extraSecrets = [], fetchImpl = fetch } = {}) {
+  signal = withPolicySignal(signal, policySignal);
   const q = String(query || '').trim();
   if (!q || q.length > 300) throw fault('INVALID_QUERY', 'Provide a search query between 1 and 300 characters.');
   const maxResults = Math.max(1, Math.min(10, Number(limit) || 6));
@@ -471,7 +406,7 @@ export async function safeWebSearch({ query, limit = 6 } = {}, { privacy = DEFAU
   const endpoint = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(safeQuery)}`;
   const timeout = AbortSignal.timeout(15000);
   const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  onOutbound?.({ providerId: 'web.search', host: 'html.duckduckgo.com', protocol: 'https', zdrClass: 'web-search', zdrFlags: ['zero-tracking-search'], secretsRedacted: redactedQ.count, blocked: false });
+  onOutbound?.({ providerId: 'web.search', host: 'html.duckduckgo.com', protocol: 'https', zdrClass: 'web-search', zdrFlags: ['duckduckgo-html'], secretsRedacted: redactedQ.count, blocked: false });
   const res = await fetchImpl(endpoint, {
     method: 'GET',
     redirect: 'manual',

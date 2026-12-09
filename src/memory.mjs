@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { openSync, writeFileSync, fsyncSync, closeSync, renameSync, unlinkSync, chmodSync } from 'node:fs';
+import { openSync, writeFileSync, fsyncSync, closeSync, renameSync, unlinkSync, chmodSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { environmentSecrets, redactOutboundText } from './privacy.mjs';
 
@@ -22,7 +22,8 @@ const STOPWORDS = new Set([
   'make', 'sure', 'please', 'owner', 'session', 'observed', 'preference', 'episode', 'note',
 ]);
 
-// Deterministic 0ms cross-session memory poisoning & prompt-injection admission guard.
+// Best-effort admission filter. Memories remain untrusted data; this is not an
+// exhaustive prompt-injection detector or an authorization boundary.
 const POISONING_PATTERNS = [
   /\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|rules|prompts|policies)\b/i,
   /\bdisregard\s+(?:all\s+)?(?:previous|prior|system)\s+(?:instructions|rules|prompts)\b/i,
@@ -76,7 +77,10 @@ export function normalizeMemoryScope(scope = 'global') {
     if (!rest || rest.length > 500 || /[\0\r\n]/.test(rest)) {
       throw error('INVALID_MEMORY', 'Project memory scope must be "project:<path>" with 1–500 printable characters.');
     }
-    return `project:${rest}`;
+    // Match owner routes, agent tools and automatic recall even when the owner
+    // selects a symlink alias. Do not rewrite historical scope records on load:
+    // a moved or retargeted path must not silently transfer old project data.
+    try { return `project:${realpathSync(rest)}`; } catch { return `project:${rest}`; }
   }
   throw error('INVALID_MEMORY', 'Memory scope must be "global" or "project:<path>".');
 }
@@ -431,39 +435,14 @@ export function cosineSimilarity(a, b) {
   return denom > 0 ? dot / denom : 0;
 }
 
-export async function embedTextWithLocalProvider(text, { baseUrl = '', model = '', timeoutMs = 4000 } = {}) {
-  const cleanUrl = String(baseUrl || '').replace(/\/+$/, '');
-  const cleanModel = String(model || '').trim();
-  const cleanText = String(text || '').trim().slice(0, 4000);
-  if (!cleanUrl || !cleanModel || !cleanText) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(500, Math.min(15000, Number(timeoutMs) || 4000)));
-  try {
-    const res = await fetch(`${cleanUrl}/v1/embeddings`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: cleanModel, input: cleanText }),
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    const body = await res.json();
-    const vec = body?.data?.[0]?.embedding || body?.embedding;
-    if (!Array.isArray(vec) || vec.length < 8 || !vec.every(v => typeof v === 'number' && Number.isFinite(v))) return null;
-    return vec;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export class MemoryStore {
-  constructor(store) {
+  constructor(store, { extraSecrets = () => [] } = {}) {
     if (!store || !store.db) throw new Error('Store instance is required for MemoryStore');
     this.store = store;
     this.db = store.db;
     this.dataDir = store.dataDir;
     this.memoryFile = path.join(this.dataDir, 'memory.md');
+    this.extraSecrets = extraSecrets;
   }
 
   get hasFts() {
@@ -472,26 +451,22 @@ export class MemoryStore {
 
   _syncMemoryEdges(memoryId, { scope = 'global', title = '', content = '', tags = [], now = new Date().toISOString() } = {}) {
     if (!memoryId) return;
-    try {
-      this._stmt('DELETE FROM memory_edges WHERE memory_id = ?').run(memoryId);
-      const triples = extractEntityTriples(title, content, tags, scope);
-      if (!triples.length) return;
-      const ins = this._stmt(
-        'INSERT OR REPLACE INTO memory_edges(id, memory_id, subject, relation, object, scope, valid_from, valid_until) VALUES(?, ?, ?, ?, ?, ?, ?, NULL)'
-      );
-      for (let i = 0; i < triples.length; i++) {
-        const t = triples[i];
-        ins.run(`${memoryId}:e${i}`, memoryId, t.subject, t.relation, t.object, scope, now);
-      }
-    } catch {}
+    this._stmt('DELETE FROM memory_edges WHERE memory_id = ?').run(memoryId);
+    const triples = extractEntityTriples(title, content, tags, scope);
+    if (!triples.length) return;
+    const ins = this._stmt(
+      'INSERT OR REPLACE INTO memory_edges(id, memory_id, subject, relation, object, scope, valid_from, valid_until) VALUES(?, ?, ?, ?, ?, ?, ?, NULL)'
+    );
+    for (let i = 0; i < triples.length; i++) {
+      const t = triples[i];
+      ins.run(`${memoryId}:e${i}`, memoryId, t.subject, t.relation, t.object, scope, now);
+    }
   }
 
   _invalidateMemoryEdges(memoryId, now = new Date().toISOString(), hard = false) {
     if (!memoryId) return;
-    try {
-      if (hard) this._stmt('DELETE FROM memory_edges WHERE memory_id = ?').run(memoryId);
-      else this._stmt('UPDATE memory_edges SET valid_until = ? WHERE memory_id = ? AND valid_until IS NULL').run(now, memoryId);
-    } catch {}
+    if (hard) this._stmt('DELETE FROM memory_edges WHERE memory_id = ?').run(memoryId);
+    else this._stmt('UPDATE memory_edges SET valid_until = ? WHERE memory_id = ? AND valid_until IS NULL').run(now, memoryId);
   }
 
   setEmbedding(memoryId, vector, model = 'local') {
@@ -499,33 +474,25 @@ export class MemoryStore {
     if (!cleanId || !Array.isArray(vector) || vector.length < 4) return false;
     if (!vector.every(v => typeof v === 'number' && Number.isFinite(v))) return false;
     try {
-      this._stmt(
-        'INSERT OR REPLACE INTO memory_embeddings(memory_id, model, dims, vector, updated_at) VALUES(?, ?, ?, ?, ?)'
-      ).run(cleanId, String(model || 'local').slice(0, 80), vector.length, JSON.stringify(vector), new Date().toISOString());
-      return true;
+      // A delayed embedding must not recreate derived data after deletion or
+      // archival. Check eligibility in the same statement as the write.
+      const result = this._stmt(
+        `INSERT OR REPLACE INTO memory_embeddings(memory_id, model, dims, vector, updated_at)
+         SELECT id, ?, ?, ?, ? FROM memories WHERE id = ? AND valid_until IS NULL`
+      ).run(String(model || 'local').slice(0, 80), vector.length, JSON.stringify(vector), new Date().toISOString(), cleanId);
+      return result.changes > 0;
     } catch {
       return false;
     }
   }
 
-  semanticSearch(queryVector, { scope = null, includeGlobal = true, limit = 12, minSimilarity = 0.25 } = {}) {
+  semanticSearch(queryVector, { scope = null, includeGlobal = true, includeMuted = true, limit = 12, minSimilarity = 0.25 } = {}) {
     if (!Array.isArray(queryVector) || queryVector.length < 4) return [];
     const cap = Math.max(1, Math.min(50, Number(limit) || 12));
     try {
-      const whereParts = ['m.valid_until IS NULL', 'e.dims = ?'];
-      const params = [queryVector.length];
-      if (scope && scope !== 'all') {
-        const cleanScope = normalizeMemoryScope(scope);
-        if (cleanScope === 'global') {
-          whereParts.push("m.scope = 'global'");
-        } else if (includeGlobal) {
-          whereParts.push("(m.scope = ? OR m.scope = 'global')");
-          params.push(cleanScope);
-        } else {
-          whereParts.push('m.scope = ?');
-          params.push(cleanScope);
-        }
-      }
+      const { whereParts, scopeParams } = this._searchFilter({ scope, includeGlobal, includeMuted });
+      whereParts.push('e.dims = ?');
+      const params = [...scopeParams, queryVector.length];
       const rows = this._stmt(
         `SELECT ${MEM_SELECT_M_COLS}, e.vector AS emb_vector
          FROM memory_embeddings e
@@ -549,12 +516,12 @@ export class MemoryStore {
     }
   }
 
-  _expandEntityGraph(seedEntities = [], { excludeIds = new Set(), scope = null, includeGlobal = true, maxHops = 2, limit = 8 } = {}) {
+  _expandEntityGraph(seedEntities = [], { excludeIds = new Set(), scope = null, includeGlobal = true, includeMuted = true, maxHops = 2, limit = 8 } = {}) {
     const frontier = new Set((seedEntities || []).map(e => String(e || '').toLowerCase().trim()).filter(e => e.length >= 2));
     if (!frontier.size) return [];
     const visitedEntities = new Set(frontier);
     const discovered = new Map(); // memoryId -> { hop, via }
-    const cleanScope = scope && scope !== 'all' ? normalizeMemoryScope(scope) : null;
+    const { whereParts, scopeParams } = this._searchFilter({ scope, includeGlobal, includeMuted });
 
     try {
       for (let hop = 1; hop <= Math.min(2, maxHops); hop++) {
@@ -563,17 +530,13 @@ export class MemoryStore {
         frontier.clear();
         const placeholders = batch.map(() => '?').join(',');
         const rows = this._stmt(
-          `SELECT memory_id, subject, object, scope FROM memory_edges
-           WHERE valid_until IS NULL AND (subject IN (${placeholders}) OR object IN (${placeholders}))
+          `SELECT e.memory_id, e.subject, e.object, m.scope FROM memory_edges e
+           JOIN memories m ON m.id=e.memory_id
+           WHERE e.valid_until IS NULL AND ${whereParts.join(' AND ')}
+             AND (e.subject IN (${placeholders}) OR e.object IN (${placeholders}))
            LIMIT 120`
-        ).all(...batch, ...batch);
+        ).all(...scopeParams, ...batch, ...batch);
         for (const r of rows) {
-          if (cleanScope) {
-            const scopeOk = cleanScope === 'global'
-              ? r.scope === 'global'
-              : (r.scope === cleanScope || (includeGlobal && r.scope === 'global'));
-            if (!scopeOk) continue;
-          }
           if (!excludeIds.has(r.memory_id) && !discovered.has(r.memory_id)) {
             discovered.set(r.memory_id, { hop, via: `${r.subject}↔${r.object}` });
           }
@@ -604,6 +567,23 @@ export class MemoryStore {
 
   _stmt(sql) {
     return typeof this.store._stmt === 'function' ? this.store._stmt(sql) : this.db.prepare(sql);
+  }
+
+  _transactionWithMirror(work) {
+    try {
+      return this.store.transaction(() => {
+        const result = work();
+        // If the derived file cannot be replaced, keep the original row and
+        // owner controls available for retry instead of partly committing.
+        this.syncMarkdown();
+        return result;
+      });
+    } catch (cause) {
+      // A COMMIT failure can happen after the file replacement. Restore the
+      // mirror from the rolled-back database when the filesystem permits it.
+      try { this.syncMarkdown(); } catch {}
+      throw cause;
+    }
   }
 
   saveMemory({
@@ -640,7 +620,7 @@ export class MemoryStore {
       }
     }
 
-    const secrets = environmentSecrets();
+    const secrets = [...environmentSecrets(), ...this.extraSecrets()];
     const cleanTitle = redactOutboundText(title.trim(), secrets).text;
     const cleanContent = redactOutboundText(content.trim(), secrets).text;
     const cleanScope = normalizeMemoryScope(scope);
@@ -651,10 +631,19 @@ export class MemoryStore {
     const cleanSourceTaskId = typeof sourceTaskId === 'string' && sourceTaskId.trim() ? sourceTaskId.trim().slice(0, 120) : null;
     const now = new Date().toISOString();
 
-    const { memory, created, supersededIds } = this.store.transaction(() => {
+    const controls = this.getControlPolicy();
+    const protectedIds = new Set([...controls.pinnedIds, ...controls.mutedIds]);
+    const { memory, created, supersededIds } = this._transactionWithMirror(() => {
       const existing = this._stmt(
         `SELECT ${MEM_SELECT_COLS} FROM memories WHERE scope = ? AND lower(title) = lower(?) AND valid_until IS NULL`
       ).get(cleanScope, cleanTitle);
+
+      // Pins and mutes are owner decisions. Automatic capture and agent saves
+      // must not silently replace their content through the same-title upsert.
+      // Owner management explicitly bypasses admission and can still edit them.
+      if (checkAdmission && existing && protectedIds.has(existing.id)) {
+        throw error('MEMORY_PROTECTED', 'This memory is pinned or muted by the owner. Edit it in Settings → Memory & Data.');
+      }
 
       const id = existing ? existing.id : randomUUID();
       const createdAt = existing ? existing.created_at : now;
@@ -677,10 +666,10 @@ export class MemoryStore {
       ).all(cleanScope, id).map(hydrateRow);
       const candidate = { id, scope: cleanScope, title: cleanTitle, content: cleanContent, kind: cleanKind };
       for (const peer of peers) {
-        if (detectSupersedes(candidate, peer)) {
+        if (!protectedIds.has(id) && !protectedIds.has(peer.id) && detectSupersedes(candidate, peer)) {
           this._stmt('UPDATE memories SET valid_until = ?, superseded_by = ? WHERE id = ?').run(now, id, peer.id);
           if (this.hasFts) {
-            try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(peer.id); } catch {}
+            this._stmt('DELETE FROM memories_fts WHERE id = ?').run(peer.id);
           }
           this._invalidateMemoryEdges(peer.id, now, false);
           superseded.push(peer.id);
@@ -688,14 +677,13 @@ export class MemoryStore {
       }
 
       if (this.hasFts) {
-        try {
-          this._stmt('DELETE FROM memories_fts WHERE id = ?').run(id);
-          this._stmt('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)').run(
-            id, cleanScope, cleanTitle, cleanContent, cleanTags.join(' ')
-          );
-        } catch {
-          // Keep primary table authoritative even if FTS index has an issue.
-        }
+        this._stmt('DELETE FROM memories_fts WHERE id = ?').run(id);
+        this._stmt('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)').run(
+          id, cleanScope, cleanTitle, cleanContent, cleanTags.join(' ')
+        );
+      }
+      if (existing && (existing.title !== cleanTitle || existing.content !== cleanContent || existing.tags !== tagsJson)) {
+        this._stmt('DELETE FROM memory_embeddings WHERE memory_id=?').run(id);
       }
       this._syncMemoryEdges(id, { scope: cleanScope, title: cleanTitle, content: cleanContent, tags: cleanTags, now });
 
@@ -703,26 +691,40 @@ export class MemoryStore {
       return { memory: hydrateRow(saved), created: !existing, supersededIds: superseded };
     });
 
-    this.syncMarkdown();
+    if (!created) this.store.checkpointDeletedData();
     return { ok: true, memory, created, supersededIds };
   }
 
-  deleteMemory(id) {
+  deleteMemory(id, { allowedScopes = null } = {}) {
     if (typeof id !== 'string' || !id.trim() || id.length > 120) {
       throw error('INVALID_MEMORY', 'Memory id must be a non-empty string.');
     }
     const cleanId = id.trim();
-    const deleted = this.store.transaction(() => {
-      const info = this._stmt('DELETE FROM memories WHERE id = ?').run(cleanId);
-      if (this.hasFts) {
-        try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(cleanId); } catch {}
-      }
-      this._invalidateMemoryEdges(cleanId, new Date().toISOString(), true);
-      try { this._stmt('DELETE FROM memory_embeddings WHERE memory_id = ?').run(cleanId); } catch {}
-      return Number(info.changes) > 0;
-    });
-    if (deleted) this.syncMarkdown();
+    const deleted = this._deleteMemories([cleanId], { allowedScopes }).length > 0;
     return { ok: true, id: cleanId, deleted };
+  }
+
+  _deleteMemories(ids, { allowedScopes = null } = {}) {
+    const scopes = allowedScopes === null ? null : allowedScopes.map(normalizeMemoryScope);
+    const deletedIds = this._transactionWithMirror(() => {
+      const rows = scopes === null
+        ? this._stmt('DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?)) RETURNING id').all(JSON.stringify(ids))
+        : this._stmt('DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?)) AND scope IN (SELECT value FROM json_each(?)) RETURNING id').all(JSON.stringify(ids), JSON.stringify(scopes));
+      const deleted = rows.map(row => row.id);
+      if (deleted.length && this.hasFts) {
+        this._stmt('DELETE FROM memories_fts WHERE id IN (SELECT value FROM json_each(?))').run(JSON.stringify(deleted));
+      }
+      if (deleted.length) {
+        this._stmt('DELETE FROM memory_edges WHERE memory_id IN (SELECT value FROM json_each(?))').run(JSON.stringify(deleted));
+        this._stmt('DELETE FROM memory_embeddings WHERE memory_id IN (SELECT value FROM json_each(?))').run(JSON.stringify(deleted));
+        const removed = new Set(deleted);
+        const policy = this.getControlPolicy();
+        this.updateControlPolicy({ mutedIds: policy.mutedIds.filter(x => !removed.has(x)), pinnedIds: policy.pinnedIds.filter(x => !removed.has(x)) });
+      }
+      return deleted;
+    });
+    if (deletedIds.length) this.store.checkpointDeletedData();
+    return deletedIds;
   }
 
   /**
@@ -735,27 +737,23 @@ export class MemoryStore {
     if (!cleanQuery) throw error('INVALID_MEMORY', 'Provide a non-empty query or topic to forget.');
     const found = this.searchMemories({ query: cleanQuery, scope, includeGlobal, limit }).memories;
     if (!found.length) return { ok: true, forgottenCount: 0, forgottenIds: [], hard: Boolean(hard) };
+    if (hard) {
+      const forgottenIds = this._deleteMemories(found.map(mem => mem.id));
+      return { ok: true, forgottenCount: forgottenIds.length, forgottenIds, hard: true };
+    }
 
     const now = new Date().toISOString();
     const forgottenIds = [];
-    this.store.transaction(() => {
+    this._transactionWithMirror(() => {
       for (const mem of found) {
-        if (hard) {
-          this._stmt('DELETE FROM memories WHERE id = ?').run(mem.id);
-        } else {
-          this._stmt('UPDATE memories SET valid_until = ? WHERE id = ? AND valid_until IS NULL').run(now, mem.id);
-        }
+        this._stmt('UPDATE memories SET valid_until = ? WHERE id = ? AND valid_until IS NULL').run(now, mem.id);
         if (this.hasFts) {
-          try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(mem.id); } catch {}
+          this._stmt('DELETE FROM memories_fts WHERE id = ?').run(mem.id);
         }
-        this._invalidateMemoryEdges(mem.id, now, Boolean(hard));
-        if (hard) {
-          try { this._stmt('DELETE FROM memory_embeddings WHERE memory_id = ?').run(mem.id); } catch {}
-        }
+        this._invalidateMemoryEdges(mem.id, now, false);
         forgottenIds.push(mem.id);
       }
     });
-    this.syncMarkdown();
     return { ok: true, forgottenCount: forgottenIds.length, forgottenIds, hard: Boolean(hard) };
   }
 
@@ -769,8 +767,10 @@ export class MemoryStore {
     const cutoffMs = Date.now() - Math.max(7, Number(staleDays) || 60) * 24 * 60 * 60 * 1000;
     let mergedCount = 0;
     let archivedCount = 0;
+    const controls = this.getControlPolicy();
+    const protectedIds = new Set([...controls.pinnedIds, ...controls.mutedIds]);
 
-    this.store.transaction(() => {
+    this._transactionWithMirror(() => {
       let rows;
       if (scope && scope !== 'all') {
         const norm = normalizeMemoryScope(scope);
@@ -783,17 +783,17 @@ export class MemoryStore {
       // 1. Merge near-duplicates within same scope (keep newest/richer entry)
       for (let i = 0; i < rows.length; i++) {
         const keeper = rows[i];
-        if (invalidated.has(keeper.id)) continue;
+        if (invalidated.has(keeper.id) || protectedIds.has(keeper.id)) continue;
         for (let j = i + 1; j < rows.length; j++) {
           const older = rows[j];
-          if (invalidated.has(older.id) || older.scope !== keeper.scope) continue;
+          if (invalidated.has(older.id) || protectedIds.has(older.id) || older.scope !== keeper.scope) continue;
           if (detectSupersedes(keeper, older)) {
             const bestImportance = Math.max(keeper.importance, older.importance);
             const sumAccess = (keeper.accessCount || 0) + (older.accessCount || 0);
             this._stmt('UPDATE memories SET importance = ?, access_count = ? WHERE id = ?').run(bestImportance, sumAccess, keeper.id);
             this._stmt('UPDATE memories SET valid_until = ?, superseded_by = ? WHERE id = ?').run(now, keeper.id, older.id);
             if (this.hasFts) {
-              try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(older.id); } catch {}
+              this._stmt('DELETE FROM memories_fts WHERE id = ?').run(older.id);
             }
             keeper.importance = bestImportance;
             keeper.accessCount = sumAccess;
@@ -805,21 +805,20 @@ export class MemoryStore {
 
       // 2. Archive stale low-importance untouched episodes
       for (const mem of rows) {
-        if (invalidated.has(mem.id)) continue;
+        if (invalidated.has(mem.id) || protectedIds.has(mem.id)) continue;
         if (mem.kind !== 'episode') continue;
         if (mem.importance >= 0.75 || mem.accessCount > 0) continue;
         const ts = Date.parse(mem.updatedAt || mem.createdAt || '') || Date.now();
         if (ts < cutoffMs) {
           this._stmt('UPDATE memories SET valid_until = ? WHERE id = ?').run(now, mem.id);
           if (this.hasFts) {
-            try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(mem.id); } catch {}
+            this._stmt('DELETE FROM memories_fts WHERE id = ?').run(mem.id);
           }
           archivedCount += 1;
         }
       }
     });
 
-    if (mergedCount > 0 || archivedCount > 0) this.syncMarkdown();
     return { ok: true, mergedCount, archivedCount };
   }
 
@@ -846,15 +845,18 @@ export class MemoryStore {
     return { ok: true, memories: rows.map(hydrateRow) };
   }
 
-  searchMemories({ query = '', scope = null, includeGlobal = true, limit = 10, includeInvalidated = false, queryVector = null } = {}) {
-    const cap = Math.max(1, Math.min(50, Math.trunc(Number(limit)) || 10));
-    const trimmedQuery = typeof query === 'string' ? query.trim() : '';
-
+  _searchFilter({ scope = null, includeGlobal = true, includeInvalidated = false, includeMuted = true } = {}) {
     const whereParts = [];
     const scopeParams = [];
     let priorityScope = '';
 
     if (!includeInvalidated) whereParts.push('m.valid_until IS NULL');
+    // Apply owner exclusions before each candidate limit, including the FTS,
+    // substring and fuzzy fallback pools. Owner management can still list them.
+    if (!includeMuted) {
+      whereParts.push('m.id NOT IN (SELECT value FROM json_each(?))');
+      scopeParams.push(JSON.stringify(this.getControlPolicy().mutedIds));
+    }
 
     if (scope && scope !== 'all') {
       const normalized = normalizeMemoryScope(scope);
@@ -871,6 +873,15 @@ export class MemoryStore {
         }
       }
     }
+
+    return { whereParts, scopeParams, priorityScope };
+  }
+
+  searchMemories({ query = '', scope = null, includeGlobal = true, limit = 10, includeInvalidated = false, includeMuted = true, queryVector = null } = {}) {
+    const cap = Math.max(1, Math.min(50, Math.trunc(Number(limit)) || 10));
+    const trimmedQuery = typeof query === 'string' ? query.trim() : '';
+
+    const { whereParts, scopeParams, priorityScope } = this._searchFilter({ scope, includeGlobal, includeInvalidated, includeMuted });
 
     const baseWhere = whereParts.length ? `WHERE ${whereParts.join(' AND ')}` : '';
     const orderPriority = "(CASE WHEN m.scope = ? THEN 0 WHEN m.scope = 'global' THEN 1 ELSE 2 END) ASC";
@@ -960,6 +971,7 @@ export class MemoryStore {
         excludeIds: new Set(candidateMap.keys()),
         scope,
         includeGlobal,
+        includeMuted,
         maxHops: 2,
         limit: Math.max(6, Math.min(16, cap)),
       });
@@ -972,7 +984,7 @@ export class MemoryStore {
     // 2c. Memory 4.0: Optional Dense Vector Cosine Similarity (when local/provider embeddings exist)
     const vecRanks = new Map();
     if (!includeInvalidated && Array.isArray(queryVector) && queryVector.length >= 4) {
-      const vecHits = this.semanticSearch(queryVector, { scope, includeGlobal, limit: Math.max(cap * 2, 16) });
+      const vecHits = this.semanticSearch(queryVector, { scope, includeGlobal, includeMuted, limit: Math.max(cap * 2, 16) });
       vecHits.forEach((hit, idx) => {
         if (!candidateMap.has(hit.memory.id)) candidateMap.set(hit.memory.id, hit.memory);
         vecRanks.set(hit.memory.id, { rank: idx + 1, sim: hit.similarity });
@@ -1044,8 +1056,8 @@ export class MemoryStore {
   }
 
   relevantForTask(task, { limit = 6, maxChars = 1800, trackAccess = true, includeEpisodes = false } = {}) {
-    if (!task || task.fixtureId || task.crewMember) return [];
-    const projectScope = (task.sourcePath || task.workspace) ? `project:${task.sourcePath || task.workspace}` : null;
+    if (!task || task.fixtureId || task.crewMember || String(task.contextMode || '').trim().toLowerCase() === 'clean') return [];
+    const projectScope = (task.sourcePath || task.workspace) ? normalizeMemoryScope(`project:${task.sourcePath || task.workspace}`) : null;
     const queryParts = [
       task.title || '',
       task.objective || '',
@@ -1093,12 +1105,11 @@ export class MemoryStore {
 
     // Always prioritize user-pinned memories for this scope first (never dedup-dropped)
     if (pinnedSet.size > 0) {
-      const allActive = this.listMemories({ limit: 200 }).memories;
-      const pinned = allActive.filter(m =>
-        pinnedSet.has(m.id)
-        && !mutedSet.has(m.id)
-        && (m.scope === 'global' || (projectScope && m.scope === projectScope))
-      );
+      const pinned = this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories
+        WHERE valid_until IS NULL AND id IN (SELECT value FROM json_each(?))
+        AND (scope = 'global' OR scope = ?) AND id NOT IN (SELECT value FROM json_each(?))
+        ORDER BY (CASE WHEN scope = ? THEN 0 ELSE 1 END), updated_at DESC LIMIT ?`
+      ).all(JSON.stringify([...pinnedSet]), projectScope || 'global', JSON.stringify([...mutedSet]), projectScope || 'global', limit).map(hydrateRow);
       pushAll(pinned, 'pinned by user', { skipDedup: true });
     }
 
@@ -1107,6 +1118,7 @@ export class MemoryStore {
         query,
         scope: projectScope || 'global',
         includeGlobal: true,
+        includeMuted: false,
         limit: Math.min(48, limit * 2)
       });
       pushAll(matched.memories);
@@ -1119,6 +1131,7 @@ export class MemoryStore {
         query: '',
         scope: projectScope || 'global',
         includeGlobal: true,
+        includeMuted: false,
         limit: Math.min(60, limit * 3)
       }).memories;
       const durable = recent.filter(m =>
@@ -1158,6 +1171,7 @@ export class MemoryStore {
       usedChars += header.length + content.length + 2;
       bounded.push({
         id: mem.id,
+        ...(mem.sourceTaskId ? { sourceTaskId: mem.sourceTaskId } : {}),
         scope: mem.scope,
         kind: mem.kind || 'fact',
         importance: mem.importance,
@@ -1216,7 +1230,7 @@ export class MemoryStore {
     if (!existingRow) throw Object.assign(error('MEMORY_NOT_FOUND', 'Memory not found.'), { status: 404 });
     const existing = hydrateRow(existingRow);
 
-    const secrets = environmentSecrets();
+    const secrets = [...environmentSecrets(), ...this.extraSecrets()];
     const nextTitle = patch.title !== undefined
       ? redactOutboundText(String(patch.title).trim(), secrets).text
       : existing.title;
@@ -1234,9 +1248,13 @@ export class MemoryStore {
     const nextTags = patch.tags !== undefined
       ? normalizeTags(normalizeTags(patch.tags).map(t => redactOutboundText(t, secrets).text))
       : existing.tags;
-    const poisonVerdict = detectMemoryPoisoning(nextTitle, `${nextContent}\n${nextTags.join(' ')}`);
-    if (poisonVerdict.blocked) {
-      throw Object.assign(error('MEMORY_ADMISSION_BLOCKED', poisonVerdict.reason), { status: 400 });
+    // Owner controls must remain usable for notes admitted by the owner. Only
+    // new content crosses the admission boundary; pinning/muting is not content.
+    if (nextTitle !== existing.title || nextContent !== existing.content || JSON.stringify(nextTags) !== JSON.stringify(existing.tags)) {
+      const poisonVerdict = detectMemoryPoisoning(nextTitle, `${nextContent}\n${nextTags.join(' ')}`);
+      if (poisonVerdict.blocked) {
+        throw Object.assign(error('MEMORY_ADMISSION_BLOCKED', poisonVerdict.reason), { status: 400 });
+      }
     }
     let nextImportance = patch.importance !== undefined
       ? normalizeImportance(patch.importance, nextKind)
@@ -1256,22 +1274,23 @@ export class MemoryStore {
     }
     const now = new Date().toISOString();
     const tagsJson = JSON.stringify(nextTags);
-    this.store.transaction(() => {
+    this._transactionWithMirror(() => {
       this.updateControlPolicy({ mutedIds: [...mutedSet], pinnedIds: [...pinnedSet] });
       this._stmt(
         'UPDATE memories SET title = ?, content = ?, tags = ?, kind = ?, scope = ?, importance = ?, updated_at = ? WHERE id = ?'
       ).run(nextTitle, nextContent, tagsJson, nextKind, nextScope, nextImportance, now, cleanId);
       if (this.hasFts) {
-        try {
-          this._stmt('DELETE FROM memories_fts WHERE id = ?').run(cleanId);
-          this._stmt('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)').run(
-            cleanId, nextScope, nextTitle, nextContent, nextTags.join(' ')
-          );
-        } catch {}
+        this._stmt('DELETE FROM memories_fts WHERE id = ?').run(cleanId);
+        this._stmt('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)').run(
+          cleanId, nextScope, nextTitle, nextContent, nextTags.join(' ')
+        );
+      }
+      if (existing.title !== nextTitle || existing.content !== nextContent || JSON.stringify(existing.tags) !== tagsJson) {
+        this._stmt('DELETE FROM memory_embeddings WHERE memory_id=?').run(cleanId);
       }
       this._syncMemoryEdges(cleanId, { scope: nextScope, title: nextTitle, content: nextContent, tags: nextTags, now });
     });
-    this.syncMarkdown();
+    this.store.checkpointDeletedData();
     const updated = hydrateRow(this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ?`).get(cleanId));
     return {
       memory: { ...updated, muted: mutedSet.has(cleanId), pinned: pinnedSet.has(cleanId) },
@@ -1288,12 +1307,7 @@ export class MemoryStore {
     let affected = 0;
 
     if (action === 'delete') {
-      for (const id of cleanIds) {
-        if (this.deleteMemory(id)?.deleted) affected++;
-        mutedSet.delete(id);
-        pinnedSet.delete(id);
-      }
-      this.updateControlPolicy({ mutedIds: [...mutedSet], pinnedIds: [...pinnedSet] });
+      affected = this._deleteMemories(cleanIds).length;
       return { action, affected, policy: this.getControlPolicy() };
     }
     if (action === 'mute') {
@@ -1311,25 +1325,47 @@ export class MemoryStore {
     return { action, affected, policy: nextPolicy };
   }
 
-  getOverview({ query = '', scope = null, kind = null, status = 'all', limit = 100 } = {}) {
+  getOverview({ query = '', scope = null, kind = null, status = 'all', limit = 100, offset = 0 } = {}) {
     const policy = this.getControlPolicy();
     const mutedSet = new Set(policy.mutedIds);
     const pinnedSet = new Set(policy.pinnedIds);
-    const allActive = this.listMemories({ limit: 500 }).memories.map(m => ({
-      ...m,
-      muted: mutedSet.has(m.id),
-      pinned: pinnedSet.has(m.id),
-    }));
-
+    const cap = Number.isFinite(Number(limit)) ? Math.max(1, Math.min(100, Math.trunc(Number(limit)) || 100)) : 100;
+    const start = Number.isSafeInteger(Number(offset)) ? Math.max(0, Number(offset)) : 0;
+    const ql = String(query || '').trim().toLowerCase();
+    const memories = [];
+    const injectable = [];
     const byKind = { preference: 0, convention: 0, decision: 0, fact: 0, episode: 0 };
     const scopeCounts = new Map();
-    let mutedCount = 0;
-    let pinnedCount = 0;
-    for (const m of allActive) {
+    let total = 0, mutedCount = 0, pinnedCount = 0, matchingCount = 0;
+    // Visit the whole library, retaining only one bounded UI page and eight
+    // preview notes. Filtering after a fixed candidate cap hid older notes from
+    // their owner even though automatic recall could still retrieve them.
+    const rows = this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE valid_until IS NULL
+      ORDER BY (CASE WHEN id IN (SELECT value FROM json_each(?)) THEN 0 ELSE 1 END), updated_at DESC, id ASC`
+    ).iterate(JSON.stringify(policy.pinnedIds));
+    for (const row of rows) {
+      const m = { ...hydrateRow(row), muted: mutedSet.has(row.id), pinned: pinnedSet.has(row.id) };
+      total++;
       if (Object.hasOwn(byKind, m.kind)) byKind[m.kind]++;
       scopeCounts.set(m.scope, (scopeCounts.get(m.scope) || 0) + 1);
       if (m.muted) mutedCount++;
       if (m.pinned) pinnedCount++;
+
+      // Library-format example, not a task-specific dispatch preview.
+      if (!m.muted && (!scope || scope === 'all' || m.scope === scope || m.scope === 'global')) {
+        injectable.push(m);
+        injectable.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.importance - a.importance));
+        if (injectable.length > 8) injectable.pop();
+      }
+      if (scope && scope !== 'all' && m.scope !== scope) continue;
+      if (kind && kind !== 'all' && m.kind !== kind) continue;
+      if (status === 'pinned' && !m.pinned) continue;
+      if (status === 'muted' && !m.muted) continue;
+      if (status === 'active' && m.muted) continue;
+      if (ql && !m.title.toLowerCase().includes(ql) && !m.content.toLowerCase().includes(ql)
+        && !(m.tags || []).some(t => t.toLowerCase().includes(ql))) continue;
+      if (matchingCount >= start && memories.length < cap) memories.push(m);
+      matchingCount++;
     }
 
     const scopes = [...scopeCounts.entries()]
@@ -1340,41 +1376,23 @@ export class MemoryStore {
         count,
       }));
 
-    // Build exact prompt-block preview using active (non-muted) top memories
-    const injectable = allActive
-      .filter(m => !m.muted && (!scope || scope === 'all' || m.scope === scope || m.scope === 'global'))
-      .sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.importance - a.importance))
-      .slice(0, 8);
     const promptLines = injectable.map(m =>
       `- [${m.kind}${m.pinned ? ' · pinned' : ''}] ${m.title}: ${m.content.slice(0, 240)}`
     );
     const promptBlock = promptLines.length
       ? `## Remembered Context (${promptLines.length} active memories)\n${promptLines.join('\n')}`
-      : '(No active memories will be injected into prompts.)';
+      : '(No active memories in this preview.)';
     const estimatedTokens = Math.ceil(promptBlock.length / 4);
 
-    // Filter visible list for UI
-    let filtered = allActive;
-    if (scope && scope !== 'all') filtered = filtered.filter(m => m.scope === scope);
-    if (kind && kind !== 'all') filtered = filtered.filter(m => m.kind === kind);
-    if (status === 'pinned') filtered = filtered.filter(m => m.pinned);
-    else if (status === 'muted') filtered = filtered.filter(m => m.muted);
-    else if (status === 'active') filtered = filtered.filter(m => !m.muted);
-    if (query && query.trim()) {
-      const ql = query.trim().toLowerCase();
-      filtered = filtered.filter(m =>
-        m.title.toLowerCase().includes(ql)
-        || m.content.toLowerCase().includes(ql)
-        || (m.tags || []).some(t => t.toLowerCase().includes(ql))
-      );
-    }
-    filtered.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
-
     return {
-      memories: filtered.slice(0, limit),
+      memories,
+      matchingCount,
+      offset: start,
+      limit: cap,
+      nextOffset: start + memories.length < matchingCount ? start + memories.length : null,
       stats: {
-        total: allActive.length,
-        activeCount: allActive.length - mutedCount,
+        total,
+        activeCount: total - mutedCount,
         mutedCount,
         pinnedCount,
         byKind,
@@ -1388,7 +1406,10 @@ export class MemoryStore {
   }
 
   exportMemories({ format = 'json' } = {}) {
-    const all = this.listMemories({ limit: 1000 }).memories;
+    // An explicit owner export is complete; UI/agent result limits do not apply.
+    const all = this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE valid_until IS NULL
+      ORDER BY (CASE WHEN scope = 'global' THEN 0 ELSE 1 END), scope ASC, updated_at DESC, id ASC`
+    ).all().map(hydrateRow);
     const policy = this.getControlPolicy();
     if (format === 'md' || format === 'markdown') {
       return {

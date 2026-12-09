@@ -2,7 +2,7 @@
 /**
  * GODMODƎ Upleveled 20-Layer Discerning-Human `!SMOKE` Gauntlet (`npm run smoke:deep`)
  *
- * Layer 1:  Forensics      — Read-only health check on local state.sqlite (if present)
+ * Layer 1:  Fixture health — Integrity check on the disposable smoke database
  * Layer 2:  Settings       — Custom Conclave 5-selects, Overwatch 2026 sweep model, & exhaustive walk of ALL Settings tabs
  * Layer 3:  Chaos          — Mid-stream Stop + follow-up, HTTP POST /reconcile, compaction turn-boundary safety, 403 SAFETY & multi-family 400 failover
  * Layer 4:  Perf/HTTP      — Static asset gzip compression, ETag & 304 Not Modified verification
@@ -116,36 +116,21 @@ const providers = new Map([
   [liveThinkingSmokeProvider.id, liveThinkingSmokeProvider],
 ]);
 
-const app = await createApp({ dataDir: dir, providers, auth: false });
+const fixtureHome = path.join(dir, 'fixture-home');
+await fs.mkdir(fixtureHome);
+const app = await createApp({ dataDir: dir, providers, auth: false, importHomeDir: fixtureHome, overwatchHomeDir: fixtureHome,
+  cliDiscovery: { home: fixtureHome, environment: { PATH: '' } } });
 await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
 const { port } = app.server.address();
 const baseUrl = `http://127.0.0.1:${port}`;
 const hdr = { 'content-type': 'application/json', 'x-g0d-request': '1' };
 
 try {
-  // LAYER 1: Active Real Telemetry & Log Forensics (read-only, zero user text emitted)
-  await runCheck('Layer 1 · Active Forensics (Read-Only Local DB Health & Error Telemetry)', async () => {
-    const prodDb = path.join(os.homedir(), 'Library/Application Support/G0DC0D3/state.sqlite');
-    try {
-      await fs.access(prodDb);
-      const db = new DatabaseSync(prodDb, { readOnly: true });
-      const taskCount = db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n;
-      const eventCount = db.prepare('SELECT COUNT(*) AS n FROM events').get().n;
-      const recent = db.prepare('SELECT data FROM events ORDER BY rowid DESC LIMIT 400').all();
-      let err4xx = 0;
-      let err5xx = 0;
-      let safety403 = 0;
-      for (const r of recent) {
-        const s = String(r.data || '');
-        if (/"httpStatus":4\d\d/.test(s)) err4xx++;
-        if (/"httpStatus":5\d\d/.test(s)) err5xx++;
-        if (/"code":"403"/.test(s) && /SAFETY/i.test(s)) safety403++;
-      }
-      db.close();
-      return `prod DB readable (${taskCount} tasks, ${eventCount} events · last 400 ev: 4xx=${err4xx}, 5xx=${err5xx}, safety403=${safety403})`;
-    } catch {
-      return 'no local prod DB present (clean environment)';
-    }
+  await runCheck('Layer 1 · Disposable database integrity', async () => {
+    const db = new DatabaseSync(path.join(dir, 'state.sqlite'), { readOnly: true });
+    try { assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok'); }
+    finally { db.close(); }
+    return 'synthetic fixture database healthy';
   });
 
   // LAYER 2 & 5: Headless Chromium Interactive Controls + Theme Micro-Details
@@ -1108,6 +1093,66 @@ try {
       return `Loops 4 tabs + ★ Top Pick · ⌘K filter(${palSidebar.results}) · Sidebar/Details/Conclave/Viz · Slash menu · Memory CRUD + 400 Poison Gate`;
     });
 
+    await runCheck('Layer 10b · Complete Memory Library Pagination and Search', async () => {
+      const ids = Array.from({ length: 105 }, (_, i) => `smoke-library-${String(i).padStart(3, '0')}`);
+      app.runtime.store.transaction(() => {
+        const insert = app.runtime.store._stmt('INSERT INTO memories(id, scope, title, content, tags, kind, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)');
+        for (const [i, id] of ids.entries()) insert.run(id, 'global', `Smoke library note ${i}`,
+          `Pagination canary ${i}`, '[]', 'fact', '2026-01-01', new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString());
+      });
+      const waitFor = async expression => {
+        for (let i = 0; i < 30; i++) {
+          if (await ev(expression)) return;
+          await new Promise(r => setTimeout(r, 80));
+        }
+        assert.fail(`Memory UI did not settle: ${expression}`);
+      };
+      try {
+        await ev(`(async () => { openSettings('memory'); await loadMemorySettings(''); return true; })()`);
+        await waitFor(`document.querySelector('[aria-label="Memory library pages"]')?.textContent.includes('Showing 1–100 of 105')`);
+        await ev(`(() => { document.querySelector('[data-mem-select]')?.click(); document.querySelector('[data-mem-page-offset="100"]')?.click(); return true; })()`);
+        await waitFor(`document.querySelector('[aria-label="Memory library pages"]')?.textContent.includes('Showing 101–105 of 105')`);
+        assert.equal(await ev(`document.querySelectorAll('.memory-card').length`), 5);
+        assert.equal(await ev(`document.querySelectorAll('[data-mem-select]:checked').length`), 0, 'page changes clear bulk selections');
+        await ev(`(() => { const input = document.getElementById('memory-search'); input.value = 'Pagination canary 104'; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+        await waitFor(`document.querySelectorAll('.memory-card').length === 1 && document.querySelector('.memory-card')?.textContent.includes('Pagination canary 104')`);
+        assert.equal(await ev(`Boolean(document.querySelector('[aria-label="Memory library pages"]'))`), false, 'a filter starts from its first page');
+        return '105-note library: next page, bounded cards, cleared selection, search reset';
+      } finally {
+        app.runtime.memory._deleteMemories(ids);
+        await ev(`(async () => { await loadMemorySettings(''); document.getElementById('settings-dialog')?.close(); return true; })()`);
+      }
+    });
+
+    await runCheck('MCP credentials · Session storage, reconnect control and redaction', async () => {
+      const name = 'smoke-credentials';
+      const secret = 'synthetic-smoke-mcp-original';
+      const replacement = 'synthetic-smoke-mcp-reconnected';
+      const created = await fetch(`${baseUrl}/api/mcp/servers`, { method: 'POST', headers: hdr,
+        body: JSON.stringify({ name, command: 'node', args: ['synthetic-unused-server.mjs'], env: { FIXTURE_TOKEN: secret } }) });
+      assert.equal(created.status, 201);
+      const responseText = await created.text();
+      assert.ok(!responseText.includes(secret));
+      assert.equal(JSON.parse(responseText).server.credentialStorage, 'session');
+      try {
+        await ev(`(async () => { openSettings('tools'); await loadMcpRegistry(); return true; })()`);
+        assert.ok(await ev(`Boolean(document.querySelector('[data-mcp-reconnect="${name}"]'))`));
+        await ev(`(() => { window.__smokeSavedPrompt = window.prompt; window.prompt = () => ${JSON.stringify(replacement)}; document.querySelector('[data-mcp-reconnect="${name}"]').click(); return true; })()`);
+        for (let i = 0; i < 100 && await ev('mcpBusy'); i++) await new Promise(resolve => setTimeout(resolve, 50));
+        assert.equal(await ev('mcpBusy'), false);
+        assert.equal((await app.runtime.broker.mcpRegistry.load())[name].env.FIXTURE_TOKEN, replacement);
+        const visible = await ev('document.getElementById("mcp-connected-list").textContent');
+        assert.match(visible, /until app close or Burn Bag/);
+        assert.ok(!visible.includes(secret) && !visible.includes(replacement));
+        const disk = await fs.readFile(path.join(dir, 'mcp-servers.json'), 'utf8');
+        assert.ok(!disk.includes(secret) && !disk.includes(replacement));
+        return 'synthetic credential saved and reconnected; metadata/API/DOM omit values';
+      } finally {
+        await ev(`(() => { if (window.__smokeSavedPrompt) window.prompt = window.__smokeSavedPrompt; delete window.__smokeSavedPrompt; document.getElementById('settings-dialog')?.close(); return true; })()`);
+        await app.runtime.broker.mcpRegistry.delete(name);
+      }
+    });
+
     await runCheck('Layer 11 · Rich Markdown, 200-Char Code-Line Containment & Adversarial XSS Sanitization Gate', async () => {
       const wsXss = path.join(dir, 'ws-xss');
       await fs.mkdir(wsXss, { recursive: true });
@@ -1281,6 +1326,42 @@ try {
       assert.equal(dlg860.open, true, 'Settings dialog must open at 860×680');
       assert.equal(dlg860.fits, true, `Settings dialog clipped at 860×680 (${dlg860.w}×${dlg860.h})`);
       assert.ok(dlg860.overflowX <= 4, `Settings dialog overflowed horizontally at 860×680 (${dlg860.overflowX}px)`);
+      // Native 200% zoom on a 1280×800 window has a 640×400 CSS viewport.
+      // A modal can fit while its navigation leaves only one line of usable content.
+      const zoomSid = 'smoke-settings-zoom';
+      await pool.open(zoomSid, { url: `${baseUrl}/`, viewport: { width: 640, height: 400 }, waitMs: 450 }, { privacy: { localOnly: false } });
+      for (const pane of ['models', 'memory', 'privacy', 'autonomy']) {
+        await pool.evaluate(zoomSid, { expression: `window.openSettings(${JSON.stringify(pane)}, { subtab: 'connections' })` });
+        const layout = JSON.parse((await pool.evaluate(zoomSid, { expression: `JSON.stringify((() => {
+          document.getAnimations().forEach(a => { try { a.finish(); } catch {} });
+          const dlg = document.getElementById('settings-dialog'), r = dlg.getBoundingClientRect();
+          const body = dlg.querySelector('.settings-body');
+          const tab = dlg.querySelector('[role="tab"][aria-selected="true"]'), nav = dlg.querySelector('.settings-tabs');
+          const tr = tab.getBoundingClientRect(), nr = nav.getBoundingClientRect();
+          return { open: dlg.open, fits: r.left >= -2 && r.top >= -2 && r.right <= innerWidth + 2 && r.bottom <= innerHeight + 2,
+            usableHeight: body.clientHeight, overflow: body.scrollWidth - body.clientWidth,
+            selectedVisible: tr.left >= nr.left - 2 && tr.right <= nr.right + 2 };
+        })())` })).result);
+        assert.equal(layout.open && layout.fits, true, `${pane} settings must fit at 200% equivalent zoom`);
+        assert.ok(layout.usableHeight >= 150, `${pane}: navigation consumed the content area (${layout.usableHeight}px left)`);
+        assert.ok(layout.overflow <= 2, `${pane}: content overflow at 200% equivalent zoom`);
+        assert.equal(layout.selectedVisible, true, `${pane}: selected category must scroll into view`);
+      }
+      // Menus must fit by their actual rendered height, not an assumed 180px.
+      for (const [button, menu] of [['composer-effort', 'effort-popover'], ['composer-context-mode', 'context-popover'], ['composer-race', 'ultra-popover']]) {
+        const layout = JSON.parse((await pool.evaluate(zoomSid, { expression: `JSON.stringify((() => {
+          document.querySelectorAll('dialog[open]').forEach(d => d.close());
+          window.closeAllPopovers?.();
+          document.getElementById(${JSON.stringify(button)}).click();
+          document.getAnimations().forEach(a => { try { a.finish(); } catch {} });
+          const menu = document.getElementById(${JSON.stringify(menu)}), r = menu.getBoundingClientRect();
+          return { open: !menu.classList.contains('hidden'), fits: r.left >= -2 && r.top >= -2 && r.right <= innerWidth + 2 && r.bottom <= innerHeight + 2,
+            overflow: menu.scrollWidth - menu.clientWidth };
+        })())` })).result);
+        assert.equal(layout.open && layout.fits, true, `${menu} must remain inside the 200% equivalent viewport`);
+        assert.ok(layout.overflow <= 2, `${menu} must not overflow horizontally`);
+      }
+      await pool.closeSession(zoomSid).catch(() => {});
       return `Theme(${themePop.cardCount} cards) · ModelPicker(${modelPop.count}) · Project · GODMODƎ · 860×680 Settings(${dlg860.w}×${dlg860.h}, 0 overflow)`;
     });
 
@@ -1409,13 +1490,28 @@ try {
 
       // 4. Reload persistence check (dedicated session so main session telemetry stays unbroken)
       const persistSid = 'smoke-persist';
-      await pool.open(persistSid, { url: `${baseUrl}/`, viewport: { width: 1280, height: 800 }, waitMs: 500 }, { privacy: { localOnly: false } });
-      await pool.evaluate(persistSid, { expression: `window.G0DThemes.apply('nocturne', { persist: true, notify: false })` });
-      await pool.open(persistSid, { url: `${baseUrl}/`, viewport: { width: 1280, height: 800 }, waitMs: 500 }, { privacy: { localOnly: false } });
-      const afterReload = JSON.parse((await pool.evaluate(persistSid, { expression: `JSON.stringify(document.documentElement.dataset.themeSkin)` })).result);
-      await pool.evaluate(persistSid, { expression: `window.G0DThemes.apply('minimal', { persist: true, notify: false })` });
-      await pool.closeSession(persistSid).catch(() => {});
-      assert.equal(afterReload, 'nocturne', `Theme choice did not persist across reload (got "${afterReload}")`);
+      const waitForTheme = async () => {
+        // Navigation completion does not mean deferred theme startup has run.
+        // Wait for readiness, not the expected value: a wrong persisted theme
+        // must still fail the assertion rather than receive a retry to pass.
+        const deadline = Date.now() + 5000;
+        do {
+          const state = JSON.parse((await pool.evaluate(persistSid, { expression: `JSON.stringify({ ready: typeof window.G0DThemes?.apply === 'function', skin: document.documentElement.dataset.themeSkin || null })` })).result);
+          if (state.ready && state.skin) return state.skin;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        } while (Date.now() < deadline);
+        throw new Error('Theme initialization did not finish within 5 seconds after navigation');
+      };
+      try {
+        await pool.open(persistSid, { url: `${baseUrl}/`, viewport: { width: 1280, height: 800 }, waitMs: 0 }, { privacy: { localOnly: false } });
+        await waitForTheme();
+        await pool.evaluate(persistSid, { expression: `window.G0DThemes.apply('nocturne', { persist: true, notify: false })` });
+        await pool.open(persistSid, { url: `${baseUrl}/`, viewport: { width: 1280, height: 800 }, waitMs: 0 }, { privacy: { localOnly: false } });
+        const afterReload = await waitForTheme();
+        assert.equal(afterReload, 'nocturne', `Theme choice did not persist across reload (got "${afterReload}")`);
+      } finally {
+        await pool.closeSession(persistSid).catch(() => {});
+      }
 
       return `180c title clipped=0 (sb=${longRes.sbWidth}px) · Unicode exact · 5× spam clean · reload persisted nocturne`;
     });

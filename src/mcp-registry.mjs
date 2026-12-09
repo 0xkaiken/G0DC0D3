@@ -1,8 +1,11 @@
 // @ts-check
 import path from 'node:path';
+import os from 'node:os';
+import { withTaskProcess, shellQuote } from './runner.mjs';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { existsSync, promises as fs, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
+import { promises as fs, lstatSync, readFileSync } from 'node:fs';
 
 /**
  * @typedef {Object} McpCatalogEntry
@@ -26,6 +29,10 @@ import { existsSync, promises as fs, lstatSync, readFileSync, realpathSync, stat
  * @property {string} [source]
  * @property {string} [description]
  * @property {string} [addedAt]
+ * @property {string[]} [envKeys]
+ * @property {string} [credentialRef]
+ * @property {string} [credentialStorage]
+ * @property {boolean} [needsCredentials]
  */
 
 /** @type {readonly McpCatalogEntry[]} */
@@ -144,8 +151,6 @@ export const MCP_CATALOG = Object.freeze([
 
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export const ALLOWED_COMMANDS = new Set(['npx', 'uvx', 'node', 'python', 'python3', 'deno', 'bun', 'docker']);
-const NETWORK_LAUNCHERS = new Set(['npx', 'uvx']);
-const SAFE_HOST_ENV_KEYS = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'NO_COLOR', 'TERM'];
 const BLOCKED_MCP_ENV_KEYS = new Set(['PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'NODE_OPTIONS', 'PYTHONSTARTUP', 'PYTHONPATH', 'IFS']);
 const MAX_MCP_STDOUT_BUF = 256 * 1024;
 
@@ -155,23 +160,6 @@ function isAllowedMcpCommand(command) {
   if (cmd === process.execPath) return true;
   if (cmd.includes('/') || cmd.includes('\\')) return false;
   return ALLOWED_COMMANDS.has(cmd);
-}
-
-/** @param {Record<string, string>} [extraEnv] */
-function buildMcpEnv(extraEnv = {}) {
-  /** @type {Record<string, string>} */
-  const env = { CI: '1', DO_NOT_TRACK: '1' };
-  for (const key of SAFE_HOST_ENV_KEYS) {
-    if (typeof process.env[key] === 'string') env[key] = process.env[key];
-  }
-  if (extraEnv && typeof extraEnv === 'object') {
-    for (const [k, v] of Object.entries(extraEnv)) {
-      if (typeof k === 'string' && !RESERVED_KEYS.has(k) && !BLOCKED_MCP_ENV_KEYS.has(k.toUpperCase()) && typeof v === 'string' && !v.includes('\0')) {
-        env[k] = v;
-      }
-    }
-  }
-  return env;
 }
 
 /** @param {McpServerConfig} server */
@@ -186,6 +174,7 @@ export function isMcpServerLocalOnlySafe(server) {
 }
 
 const ACTIVE_MCP_PIDS = new Set();
+const CLOSED_MCP_CHILDREN = new WeakSet();
 let mcpExitReaperRegistered = false;
 function trackMcpChild(child) {
   if (!child?.pid) return;
@@ -202,94 +191,76 @@ function trackMcpChild(child) {
     });
   }
   ACTIVE_MCP_PIDS.add(child.pid);
-  child.once('exit', () => { ACTIVE_MCP_PIDS.delete(child.pid); });
+  child.once('close', () => { CLOSED_MCP_CHILDREN.add(child); });
 }
 
 /** @param {any} child */
-function killChildGroup(child) {
+async function killChildGroup(child) {
   const pid = child?.pid;
-  if (Number.isInteger(pid) && process.platform !== 'win32') {
-    try { process.kill(-pid, 'SIGTERM'); } catch {}
-    const t = setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch {} }, 400);
-    /** @type {any} */ (t).unref?.();
-    child?.once?.('exit', () => clearTimeout(t));
-    return;
+  const kill = signal => {
+    try {
+      if (Number.isInteger(pid) && process.platform !== 'win32') process.kill(-pid, signal);
+      else child?.kill(signal);
+    } catch {}
+  };
+  if (!Number.isInteger(pid) || CLOSED_MCP_CHILDREN.has(child)) {
+    kill('SIGKILL'); ACTIVE_MCP_PIDS.delete(pid); return;
   }
-  try { child?.kill('SIGTERM'); } catch {}
+  await new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(force); clearTimeout(limit);
+      child.removeListener('close', finish);
+      // A leader exiting is not evidence that its descendants have exited.
+      kill('SIGKILL'); ACTIVE_MCP_PIDS.delete(pid);
+      resolve(undefined);
+    };
+    const force = setTimeout(() => kill('SIGKILL'), 400);
+    const limit = setTimeout(() => {
+      child.stdin?.destroy(); child.stdout?.destroy(); child.stderr?.destroy();
+      finish();
+    }, 1000);
+    child.once('close', finish);
+    kill('SIGTERM');
+  });
 }
 
-/**
- * Wrap an MCP stdio process launch in an OS-enforced deny-network sandbox when Airgap (`localOnly`)
- * is active. Fails closed if no OS network sandbox is available on the host platform.
- * On Linux (`bwrap`), explicitly bind-mounts server scripts/files read-only and authorized
- * directories (directory args + caller `writablePaths`) read-write while retaining `--unshare-net`.
- * @param {string} command
- * @param {string[]} args
- * @param {boolean} localOnly
- * @param {{ platform?: string, bwrapPath?: string, writablePaths?: string[], readablePaths?: string[] }} [opts]
- * @returns {{ ok: true, command: string, args: string[] } | { ok: false, code: string, message: string }}
+/** All MCP launches, including discovery, use the task runner's filesystem,
+ * environment and egress policy. Settings discovery gets an empty workspace.
+ * File arguments grant only that file as runtime code; directory arguments do
+ * not grant access. Workspace authority comes exclusively from the task.
  */
-export function resolveMcpSpawnCommand(command, args, localOnly, opts = {}) {
-  if (!localOnly) return { ok: true, command, args };
-  const platform = opts.platform || process.platform;
-  if (platform === 'darwin') {
-    if (!existsSync('/usr/bin/sandbox-exec')) {
-      return { ok: false, code: 'ISOLATION_UNAVAILABLE', message: 'Airgap MCP execution requires macOS sandbox-exec (not found).' };
+async function withMcpProcess(server, { task = null, writablePaths = [], privacy = null, signal = null, timeoutMs = 15000, discovery = false }, run) {
+  if (server.needsCredentials) throw Object.assign(new Error('Reconnect this MCP server in Settings to restore its credentials.'), { code: 'MCP_CREDENTIALS_UNAVAILABLE' });
+  let temporaryWorkspace;
+  const readOnly = discovery && Boolean(task);
+  try {
+    if (!task) {
+      const workspace = writablePaths[0] || (temporaryWorkspace = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-mcp-probe-')));
+      task = { workspace: await fs.realpath(workspace), execution: { enabled: true, network: !privacy?.localOnly }, extraDirectories: [] };
+      for (const extra of writablePaths.slice(1)) {
+        const canonical = await fs.realpath(extra);
+        const st = await fs.stat(canonical);
+        task.extraDirectories.push({ path: canonical, access: 'rw', identity: { dev: st.dev, ino: st.ino, birthtimeMs: st.birthtimeMs } });
+      }
     }
-    return {
-      ok: true,
-      command: '/usr/bin/sandbox-exec',
-      args: ['-p', '(version 1)(allow default)(deny network*)', command, ...args],
-    };
+    const args = await Promise.all((Array.isArray(server.args) ? server.args : []).map(async arg => {
+      if (typeof arg !== 'string' || !path.isAbsolute(arg)) return arg;
+      try { return await fs.realpath(arg); } catch { return arg; }
+    }));
+    const readFiles = [];
+    for (const candidate of [server.command, ...args]) {
+      if (typeof candidate !== 'string' || !path.isAbsolute(candidate)) continue;
+      try { if ((await fs.stat(candidate)).isFile()) readFiles.push(candidate); } catch {}
+    }
+    return await withTaskProcess(
+      { ...task, execution: { ...task.execution, enabled: true } },
+      { command: 'exec ' + [server.command, ...args].map(shellQuote).join(' '), timeoutMs: Math.max(1000, Math.min(60000, timeoutMs)) },
+      { privacy, signal, readFiles, processEnv: server.env || {}, authenticateGh: false, readOnly },
+      run,
+    );
+  } finally {
+    if (temporaryWorkspace) await fs.rm(temporaryWorkspace, { recursive: true, force: true });
   }
-  if (platform === 'linux') {
-    const bwrap = opts.bwrapPath || ['/usr/bin/bwrap', '/bin/bwrap'].find(p => existsSync(p));
-    if (!bwrap) {
-      return { ok: false, code: 'ISOLATION_UNAVAILABLE', message: 'Airgap MCP execution requires Linux bubblewrap (bwrap).' };
-    }
-    /** @type {string[]} */
-    const bwrapArgs = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp'];
-    /** @type {Map<string, 'ro' | 'rw'>} */
-    const mounts = new Map();
-    /**
-     * @param {string} rawPath
-     * @param {'ro' | 'rw'} mode
-     */
-    const addMount = (rawPath, mode) => {
-      if (typeof rawPath !== 'string' || !rawPath || !path.isAbsolute(rawPath)) return;
-      const normalized = path.resolve(rawPath);
-      if (normalized === '/' || normalized === '/dev' || normalized === '/proc' || normalized === '/tmp') return;
-      if (!existsSync(normalized)) return;
-      if (mounts.get(normalized) === 'rw') return;
-      mounts.set(normalized, mode);
-      try {
-        const real = realpathSync(normalized);
-        if (real && real !== normalized && real !== '/' && real !== '/tmp' && mounts.get(real) !== 'rw') {
-          mounts.set(real, mode);
-        }
-      } catch {}
-    };
-    // Mount server script/file/dir arguments read-only; only explicit opts.writablePaths are mounted read-write
-    for (const candidate of [command, ...args]) {
-      if (typeof candidate !== 'string' || !path.isAbsolute(candidate) || !existsSync(candidate)) continue;
-      try {
-        statSync(candidate);
-        addMount(candidate, 'ro');
-      } catch {}
-    }
-    if (Array.isArray(opts.readablePaths)) {
-      for (const p of opts.readablePaths) addMount(p, 'ro');
-    }
-    if (Array.isArray(opts.writablePaths)) {
-      for (const p of opts.writablePaths) addMount(p, 'rw');
-    }
-    for (const [mountPath, mode] of mounts.entries()) {
-      bwrapArgs.push(mode === 'rw' ? '--bind' : '--ro-bind', mountPath, mountPath);
-    }
-    bwrapArgs.push('--unshare-net', '--die-with-parent', '--', command, ...args);
-    return { ok: true, command: bwrap, args: bwrapArgs };
-  }
-  return { ok: false, code: 'ISOLATION_UNAVAILABLE', message: `Airgap MCP network isolation is unavailable on platform "${platform}".` };
 }
 
 /**
@@ -314,9 +285,17 @@ function boundMcpInputSchema(rawSchema) {
 }
 
 /**
- * @param {string} name
- * @returns {string}
+ * @param {unknown} input
+ * @returns {Record<string, string>}
  */
+export function sanitizeMcpEnv(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  return Object.fromEntries(Object.entries(input)
+    .filter(([key, value]) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key) && !BLOCKED_MCP_ENV_KEYS.has(key.toUpperCase()) && !String(value ?? '').includes('\0'))
+    .map(([key, value]) => [key, String(value ?? '')]));
+}
+
+/** @param {string} name @returns {string} */
 export function sanitizeMcpName(name) {
   const clean = String(name || '').trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
   if (!clean || RESERVED_KEYS.has(clean)) {
@@ -367,7 +346,10 @@ export async function loadMcpServers(dataDir) {
         name: k,
         command: String(v.command || ''),
         args: Array.isArray(v.args) ? v.args.map(String) : [],
-        env: v.env && typeof v.env === 'object' && !Array.isArray(v.env) ? Object.fromEntries(Object.entries(v.env).map(([ek, ev]) => [String(ek), String(ev)])) : {},
+        env: sanitizeMcpEnv(v.env),
+        envKeys: Array.isArray(v.envKeys) ? v.envKeys.filter(k => typeof k === 'string') : [],
+        credentialRef: /^mcp_[a-f0-9]{32}$/.test(v.credentialRef) ? v.credentialRef : undefined,
+        credentialStorage: typeof v.credentialStorage === 'string' ? v.credentialStorage : 'none',
         enabled: v.enabled !== false,
         source: String(v.source || 'manual'),
         description: String(v.description || ''),
@@ -384,7 +366,10 @@ export async function loadMcpServers(dataDir) {
  * @param {string} dataDir
  * @param {Record<string, McpServerConfig>} servers
  */
-export async function persistMcpServers(dataDir, servers) {
+export async function persistMcpServers(dataDir, servers, { allowLegacy = false } = {}) {
+  if (Object.values(servers).some(s => Object.keys(s.env || {}).length && !(allowLegacy && s.credentialStorage === 'legacy-file'))) {
+    throw Object.assign(new Error('Use the MCP credential manager to save environment values.'), { code: 'MCP_CREDENTIAL_STORE_REQUIRED' });
+  }
   await fs.mkdir(dataDir, { recursive: true });
   const filePath = path.join(dataDir, 'mcp-servers.json');
   try {
@@ -411,7 +396,9 @@ export function redactMcpServerForApi(server) {
     name: server.name,
     command: server.command,
     args: Array.isArray(server.args) ? [...server.args] : [],
-    envKeys: server.env && typeof server.env === 'object' ? Object.keys(server.env) : [],
+    envKeys: [...new Set([...(server.envKeys || []), ...Object.keys(server.env || {})])],
+    credentialStorage: server.credentialStorage || 'none',
+    needsCredentials: Boolean(server.needsCredentials),
     enabled: server.enabled !== false,
     source: server.source || 'manual',
     description: server.description || '',
@@ -424,7 +411,7 @@ export function redactMcpServerForApi(server) {
  * @param {{ id?: string, name?: string, command?: string, args?: string[], env?: Record<string, string>, enabled?: boolean, source?: string, description?: string }} input
  * @returns {Promise<McpServerConfig>}
  */
-export async function upsertMcpServer(dataDir, input) {
+export async function upsertMcpServer(dataDir, input, registry = null) {
   const catalogEntry = input?.id ? MCP_CATALOG.find(c => c.id === input.id) : null;
   const name = sanitizeMcpName(input?.name || catalogEntry?.id || '');
   const command = String(input?.command || catalogEntry?.command || '').trim();
@@ -438,17 +425,8 @@ export async function upsertMcpServer(dataDir, input) {
   if (args.some(a => a.includes('\0'))) {
     throw Object.assign(new Error('MCP server arguments must not contain NUL bytes.'), { status: 400, code: 'INVALID_MCP_ARGS' });
   }
-  /** @type {Record<string, string>} */
-  const env = {};
-  if (input?.env && typeof input.env === 'object' && !Array.isArray(input.env)) {
-    for (const [k, v] of Object.entries(input.env)) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k) || BLOCKED_MCP_ENV_KEYS.has(k.toUpperCase())) continue;
-      const strVal = String(v ?? '');
-      if (strVal.includes('\0')) continue;
-      env[k] = strVal;
-    }
-  }
-  const servers = await loadMcpServers(dataDir);
+  const env = sanitizeMcpEnv(input?.env);
+  const servers = await (registry ? registry.load() : loadMcpServers(dataDir));
   /** @type {McpServerConfig} */
   const record = {
     name,
@@ -461,7 +439,7 @@ export async function upsertMcpServer(dataDir, input) {
     addedAt: servers[name]?.addedAt || new Date().toISOString(),
   };
   servers[name] = record;
-  await persistMcpServers(dataDir, servers);
+  await (registry ? registry.persist(servers) : persistMcpServers(dataDir, servers));
   return record;
 }
 
@@ -471,22 +449,23 @@ export async function upsertMcpServer(dataDir, input) {
  * @param {{ enabled?: boolean, args?: string[], env?: Record<string, string> }} patch
  * @returns {Promise<McpServerConfig>}
  */
-export async function updateMcpServer(dataDir, rawName, patch = {}) {
+export async function updateMcpServer(dataDir, rawName, patch = {}, registry = null) {
   const name = sanitizeMcpName(rawName);
-  const servers = await loadMcpServers(dataDir);
+  const servers = await (registry ? registry.load() : loadMcpServers(dataDir));
   const existing = servers[name];
   if (!existing) throw Object.assign(new Error(`MCP server "${name}" not found.`), { status: 404, code: 'MCP_NOT_FOUND' });
   if (typeof patch.enabled === 'boolean') existing.enabled = patch.enabled;
   if (Array.isArray(patch.args)) existing.args = patch.args.map(String).slice(0, 40);
+  if (existing.args.some(a => a.includes('\0'))) throw Object.assign(new Error('MCP arguments must not contain NUL bytes.'), { status: 400, code: 'INVALID_MCP_ARGS' });
   if (patch.env && typeof patch.env === 'object' && !Array.isArray(patch.env)) {
-    existing.env = Object.fromEntries(
-      Object.entries(patch.env)
-        .filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k))
-        .map(([k, v]) => [k, String(v ?? '')])
-    );
+    existing.env = sanitizeMcpEnv(patch.env);
+    existing.envKeys = Object.keys(existing.env);
+    existing.credentialRef = undefined;
+    existing.credentialStorage = 'none';
+    existing.needsCredentials = false;
   }
   servers[name] = existing;
-  await persistMcpServers(dataDir, servers);
+  await (registry ? registry.persist(servers) : persistMcpServers(dataDir, servers));
   return existing;
 }
 
@@ -495,12 +474,12 @@ export async function updateMcpServer(dataDir, rawName, patch = {}) {
  * @param {string} rawName
  * @returns {Promise<{ deleted: boolean, name: string }>}
  */
-export async function deleteMcpServer(dataDir, rawName) {
+export async function deleteMcpServer(dataDir, rawName, registry = null) {
   const name = sanitizeMcpName(rawName);
-  const servers = await loadMcpServers(dataDir);
+  const servers = await (registry ? registry.load() : loadMcpServers(dataDir));
   if (!servers[name]) return { deleted: false, name };
   delete servers[name];
-  await persistMcpServers(dataDir, servers);
+  await (registry ? registry.persist(servers) : persistMcpServers(dataDir, servers));
   return { deleted: true, name };
 }
 
@@ -509,10 +488,10 @@ export async function deleteMcpServer(dataDir, rawName) {
  * Bounded to `timeoutMs` and always terminates the child cleanly.
  * @param {McpServerConfig} server
  * @param {number} [timeoutMs]
- * @param {{ privacy?: any }} [opts]
+ * @param {{ privacy?: any, task?: any, signal?: AbortSignal | null }} [opts]
  * @returns {Promise<{ ok: boolean, serverInfo: any, toolCount: number, tools: string[], toolSchemas: Array<{ name: string, description: string, inputSchema: any }>, error?: string }>}
  */
-export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null } = {}) {
+export async function probeMcpServer(server, timeoutMs = 15000, { privacy = null, task = null, signal = null } = {}) {
   const baseCmd = path.basename(String(server?.command || ''));
   if (!baseCmd || !ALLOWED_COMMANDS.has(baseCmd)) {
     return { ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: `Unsupported probe command "${baseCmd || server?.command}".` };
@@ -520,13 +499,10 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
   if (privacy?.localOnly && !isMcpServerLocalOnlySafe(server)) {
     return { ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: `Blocked by Local-Only Airgap: MCP server "${server?.name || baseCmd}" is not verified local-only safe.` };
   }
-  const launch = resolveMcpSpawnCommand(server.command, Array.isArray(server.args) ? server.args : [], Boolean(privacy?.localOnly));
-  if (launch.ok === false) {
-    return { ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: launch.message };
-  }
-  return new Promise((resolve) => {
+  return withMcpProcess(server, { privacy, task, signal, timeoutMs, discovery: true }, (executable, args, options) => new Promise((resolve) => {
     let settled = false;
     let buffer = '';
+    const decoder = new StringDecoder('utf8');
     /** @type {any} */
     let serverInfo = null;
     /** @type {string[]} */
@@ -535,9 +511,10 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
     let toolSchemas = [];
     let child;
     try {
-      child = spawn(launch.command, launch.args, {
+      child = spawn(executable, args, {
+        cwd: options.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: buildMcpEnv(server.env),
+        env: options.env,
         detached: process.platform !== 'win32',
       });
     } catch (err) {
@@ -551,12 +528,15 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      killChildGroup(child);
-      resolve(result);
+      signal?.removeEventListener('abort', onAbort);
+      killChildGroup(child).then(() => resolve(result));
     };
     const timer = setTimeout(() => {
-      finish({ ok: Boolean(serverInfo), serverInfo, toolCount: tools.length, tools, toolSchemas, ...(serverInfo ? {} : { error: 'Timed out waiting for MCP initialize response.' }) });
+      finish({ ok: false, serverInfo, toolCount: tools.length, tools, toolSchemas, error: serverInfo ? 'Timed out waiting for MCP tools/list response.' : 'Timed out waiting for MCP initialize response. A cold package install may need more time; preinstall the server in an authorized directory.' });
     }, Math.max(500, Math.min(15000, timeoutMs)));
+    const onAbort = () => finish({ ok: false, serverInfo, toolCount: 0, tools: [], toolSchemas: [], error: 'MCP discovery cancelled.' });
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
 
     child.on('error', (err) => {
       finish({ ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: err.message });
@@ -590,7 +570,7 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
       } catch {}
     };
     child.stdout?.on('data', (chunk) => {
-      buffer += chunk.toString('utf8');
+      buffer += decoder.write(chunk);
       if (buffer.length > MAX_MCP_STDOUT_BUF) {
         finish({ ok: false, serverInfo, toolCount: tools.length, tools, toolSchemas, error: 'MCP server exceeded stdout buffer limit.' });
         return;
@@ -600,13 +580,14 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
       for (const line of lines) handleLine(line);
     });
     child.on('close', (code) => {
+      buffer += decoder.end();
       if (buffer.trim()) {
         const tail = buffer;
         buffer = '';
         handleLine(tail);
       }
       if (!settled) {
-        finish({ ok: Boolean(serverInfo), serverInfo, toolCount: tools.length, tools, toolSchemas, ...(serverInfo ? {} : { error: `Process exited with code ${code ?? 'unknown'}.` }) });
+        finish({ ok: false, serverInfo, toolCount: tools.length, tools, toolSchemas, error: `Process exited with code ${code ?? 'unknown'} before completing MCP discovery.` });
       }
     });
     try {
@@ -623,7 +604,7 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
     } catch (err) {
       finish({ ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: /** @type {Error} */ (err).message });
     }
-  });
+  })).catch(err => ({ ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: err?.message || 'MCP sandbox failed.' }));
 }
 
 /**
@@ -632,10 +613,10 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
  * @param {McpServerConfig} server
  * @param {string} toolName
  * @param {Record<string, any>} [toolArgs]
- * @param {{ timeoutMs?: number, signal?: AbortSignal | null, privacy?: any, writablePaths?: string[] }} [opts]
- * @returns {Promise<{ ok: boolean, content?: string, isError?: boolean, error?: { code: string, message: string } }>}
+ * @param {{ timeoutMs?: number, signal?: AbortSignal | null, privacy?: any, writablePaths?: string[], task?: any }} [opts]
+ * @returns {Promise<{ ok: boolean, content?: string, isError?: boolean, truncated?: boolean, error?: { code: string, message: string } }>}
  */
-export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeoutMs = 15000, signal = null, privacy = null, writablePaths = [] } = {}) {
+export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeoutMs = 15000, signal = null, privacy = null, writablePaths = [], task = null } = {}) {
   const baseCmd = path.basename(String(server?.command || ''));
   if (!baseCmd || !ALLOWED_COMMANDS.has(baseCmd)) {
     return { ok: false, error: { code: 'MCP_INVALID_COMMAND', message: `Unsupported MCP command "${baseCmd || server?.command}".` } };
@@ -649,18 +630,16 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
   if (signal?.aborted) {
     return { ok: false, error: { code: 'MCP_CANCELLED', message: 'MCP tool call cancelled before dispatch.' } };
   }
-  const launch = resolveMcpSpawnCommand(server.command, Array.isArray(server.args) ? server.args : [], Boolean(privacy?.localOnly), { writablePaths });
-  if (launch.ok === false) {
-    return { ok: false, error: { code: launch.code, message: launch.message } };
-  }
-  return new Promise((resolve) => {
+  return withMcpProcess(server, { privacy, task, signal, timeoutMs, writablePaths }, (executable, args, options) => new Promise((resolve) => {
     let settled = false;
     let buffer = '';
+    const decoder = new StringDecoder('utf8');
     let child;
     try {
-      child = spawn(launch.command, launch.args, {
+      child = spawn(executable, args, {
+        cwd: options.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: buildMcpEnv(server.env),
+        env: options.env,
         detached: process.platform !== 'win32',
       });
     } catch (err) {
@@ -677,19 +656,19 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      killChildGroup(child);
-      resolve(result);
+      killChildGroup(child).then(() => resolve(result));
     };
-    signal?.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => {
       finish({ ok: false, error: { code: 'MCP_TIMEOUT', message: `MCP tool "${toolName}" timed out after ${timeoutMs}ms.` } });
     }, Math.max(1000, Math.min(60000, timeoutMs)));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
 
     child.on('error', (err) => {
       finish({ ok: false, error: { code: 'MCP_SPAWN_ERROR', message: err.message } });
     });
     child.stdout?.on('data', (chunk) => {
-      buffer += chunk.toString('utf8');
+      buffer += decoder.write(chunk);
       if (buffer.length > MAX_MCP_STDOUT_BUF) {
         finish({ ok: false, error: { code: 'MCP_STDOUT_OVERFLOW', message: 'MCP server exceeded stdout buffer limit.' } });
         return;
@@ -724,7 +703,7 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
                 ? res.content.map((/** @type {any} */ c) => typeof c?.text === 'string' ? c.text : JSON.stringify(c)).join('\n')
                 : (typeof res === 'string' ? res : JSON.stringify(res));
               const bounded = String(parts || '').slice(0, 24000);
-              finish({ ok: true, content: bounded, isError: Boolean(res.isError) });
+              finish({ ok: true, content: bounded, isError: Boolean(res.isError), truncated: String(parts || '').length > bounded.length });
             }
           }
         } catch {}
@@ -732,6 +711,7 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
       for (const line of lines) processLine(line);
     });
     child.on('close', (code) => {
+      buffer += decoder.end();
       if (!settled && buffer.trim().startsWith('{')) {
         try {
           const msg = JSON.parse(buffer.trim());
@@ -742,7 +722,7 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
               const parts = Array.isArray(res.content)
                 ? res.content.map((/** @type {any} */ c) => typeof c?.text === 'string' ? c.text : JSON.stringify(c)).join('\n')
                 : (typeof res === 'string' ? res : JSON.stringify(res));
-              finish({ ok: true, content: String(parts || '').slice(0, 24000), isError: Boolean(res.isError) });
+              finish({ ok: true, content: String(parts || '').slice(0, 24000), isError: Boolean(res.isError), truncated: String(parts || '').length > 24000 });
             }
           }
         } catch {}
@@ -765,5 +745,5 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
     } catch (err) {
       finish({ ok: false, error: { code: 'MCP_WRITE_ERROR', message: /** @type {Error} */ (err).message } });
     }
-  });
+  })).catch(err => ({ ok: false, error: { code: err?.code || 'MCP_SANDBOX_ERROR', message: err?.message || 'MCP sandbox failed.' } }));
 }

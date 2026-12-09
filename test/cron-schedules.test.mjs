@@ -299,7 +299,7 @@ test('Schedules HTTP API runs live scheduled jobs, enforces Airgap Lockdown, and
   assert.equal(createdTask.status, 'completed');
 
   // Enable Airgap Lockdown -> cloud scheduled job MUST be blocked with zero cloud calls!
-  app.runtime.updatePrivacy({ applyProfile: 'lockdown' });
+  await app.runtime.updatePrivacy({ applyProfile: 'lockdown' });
   const lockedRunRes = await fetch(`${root}/api/schedules/${encodeURIComponent(job.id)}/run`, {
     method: 'POST',
     headers: hdrs,
@@ -421,7 +421,7 @@ test('Audit regressions: trailing-dot FQDN scope block, IPv6 scope, anti-spoofin
   const app = await createApp({ dataDir: dir, auth: false, cliDiscovery: { probes: [] }, startScheduler: false });
   t.after(() => app.close());
   const root = await app.listen(0);
-  app.runtime.updatePrivacy({ applyProfile: 'hardened' });
+  await app.runtime.updatePrivacy({ applyProfile: 'hardened' });
   const memRes = await fetch(`${root}/api/memory`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: root, 'x-g0d-request': '1' },

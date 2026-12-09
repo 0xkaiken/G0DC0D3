@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createApp } from '../src/server.mjs';
 import { BrowserPool } from '../src/browser-env.mjs';
 import { discoverSubagents } from '../src/subagents.mjs';
+import { waitFor } from './helpers/wait-for.mjs';
 
 const TEN_LONG_FORM_SCENARIOS = [
   {
@@ -151,6 +152,9 @@ test('Conclave UX Launchpad: 6 generalized starter agents, 10 diverse long-form 
 
     // 2. Open real headless Chromium UI and smoke-test all 10 long-form task flows
     await pool.open(sid, { url: root + '/', viewport: { width: 1440, height: 900 }, waitMs: 900 }, { privacy: { localOnly: false } });
+    await waitFor(async () => (await pool.evaluate(sid, {
+      expression: `Boolean(window.G0DApp && !refreshing && document.querySelector('#connection.online'))`,
+    })).result === 'true', 'initial app refresh and onboarding to settle');
     await pool.evaluate(sid, {
       expression: `(() => { window.__C10_ERRS = []; window.addEventListener('error', e => window.__C10_ERRS.push(e.message)); window.addEventListener('unhandledrejection', e => window.__C10_ERRS.push(String(e.reason))); return true; })()`
     });
@@ -219,9 +223,8 @@ test('Conclave UX Launchpad: 6 generalized starter agents, 10 diverse long-form 
     });
     await pool.act(sid, { action: 'click', selector: '#conclave-launch-btn', waitMs: 1200 }, { privacy: { localOnly: false } });
 
-    // Wait briefly for native Conclave 2.0 multi-round execution to finish
-    await new Promise(r => setTimeout(r, 900));
     const allConclaveDone = () => app.runtime.listTasks().flatMap(t => app.runtime.getEvents(t.id).filter(e => e.type === 'conclave.completed'));
+    await waitFor(() => allConclaveDone().length >= 1, 'the first native Conclave run to complete');
     const runsAfterClick = allConclaveDone();
     assert.ok(runsAfterClick.length >= 1, 'Expected clicking Launch Conclave to complete a native Conclave 2.0 run');
     assert.deepEqual(runsAfterClick[0].data.specialists.map(s => s.slug).sort(), ['analyst', 'explore', 'strategist']);
@@ -235,22 +238,19 @@ test('Conclave UX Launchpad: 6 generalized starter agents, 10 diverse long-form 
         return true;
       })()`
     });
-    // Backend completion can precede the UI clearing its busy state. Wait for
-    // the actual send control, as a user would, instead of submitting a disabled form.
-    let composerReady = false;
-    for (let i = 0; i < 60 && !composerReady; i++) {
-      composerReady = (await pool.evaluate(sid, {
-        expression: `!document.getElementById('composer-send')?.disabled && document.getElementById('composer-input')?.value.startsWith('/conclave ')`,
-      })).result === 'true';
-      if (!composerReady) await new Promise(r => setTimeout(r, 150));
-    }
-    assert.ok(composerReady, 'Composer must unlock with the slash command draft preserved');
+    // Sending ordinary queued messages is allowed while a task is busy, but
+    // launching another Conclave requires the UI's selected task to be idle.
+    await waitFor(async () => (await pool.evaluate(sid, {
+      expression: `(() => {
+        const task = window.G0DApp.getSelectedData()?.task;
+        return task?.status === 'completed' && !task.draining && !isCrewBusy(task)
+          && !document.getElementById('composer-send')?.disabled
+          && document.getElementById('composer-input')?.value.startsWith('/conclave ');
+      })()`,
+    })).result === 'true', 'completed Conclave state and preserved slash-command draft');
     await pool.act(sid, { action: 'click', selector: '#composer-send', waitMs: 100 }, { privacy: { localOnly: false } });
-    let runsAfterSlash = allConclaveDone();
-    for (let i = 0; i < 60 && runsAfterSlash.length < 2; i++) {
-      await new Promise(r => setTimeout(r, 150));
-      runsAfterSlash = allConclaveDone();
-    }
+    await waitFor(() => allConclaveDone().length >= 2, 'the slash-command Conclave run to complete');
+    const runsAfterSlash = allConclaveDone();
     assert.ok(runsAfterSlash.length >= 2, 'Expected /conclave <mission> slash command to launch a second native Conclave 2.0 run');
     assert.deepEqual(runsAfterSlash.at(-1).data.specialists.map(s => s.slug).sort(), ['builder', 'designer', 'reviewer']);
 

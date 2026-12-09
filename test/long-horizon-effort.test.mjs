@@ -213,8 +213,8 @@ test('Long-horizon max effort: allows >12 parallel tool calls, injects compacted
     await fs.writeFile(path.join(wsDir, `mod-${i}.txt`), `module ${i} content\n`);
   }
 
-  assert.equal(effectiveTurnTimeoutMs({ effort: 'high', policy: { requestTimeoutMs: 300000 } }), 360000);
-  assert.equal(effectiveTurnTimeoutMs({ effort: 'max', policy: { requestTimeoutMs: 300000 } }), 600000);
+  assert.equal(effectiveTurnTimeoutMs({ effort: 'high', policy: { requestTimeoutMs: 300000, explicitRequestTimeout: false } }), 360000);
+  assert.equal(effectiveTurnTimeoutMs({ effort: 'max', policy: { requestTimeoutMs: 300000, explicitRequestTimeout: false } }), 600000);
 
   let turns = 0;
   const batchProvider = {
@@ -278,9 +278,11 @@ test('Long-horizon max effort: allows >12 parallel tool calls, injects compacted
       },
       history: [],
     });
-    assert.ok(msgs[0].content.includes('Compacted Session Memory'));
-    assert.ok(msgs[0].content.includes('Stream SSE everywhere'));
-    assert.ok(msgs[0].content.includes('Finish UI wiring'));
+    assert.ok(!msgs[0].content.includes('Compacted Session Memory'));
+    const reference = msgs.filter(m => m.role === 'user').map(m => m.content).join('\n');
+    assert.ok(reference.includes('Compacted Session Memory'));
+    assert.ok(reference.includes('Stream SSE everywhere'));
+    assert.ok(reference.includes('Finish UI wiring'));
   } finally {
     await runtime.close();
     await fs.rm(dir, { recursive: true, force: true });

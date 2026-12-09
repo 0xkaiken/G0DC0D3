@@ -1109,7 +1109,7 @@ async function submitApiKey(inputOrKey, feedbackEl, provider = '') {
       if (feedbackEl === '#welcome-key-feedback' && $('#welcome-key-input')) $('#welcome-key-input').value = '';
     }
     const providerName = humanize(result.provider || provider || 'provider');
-    const storageNote = result.storage === 'keychain' ? ' Key saved in encrypted local vault.' : '';
+    const storageNote = result.storage === 'keychain' ? ' Key saved in your OS credential store.' : '';
     setText(feedbackEl, `Connected ${result.registered.length} ${providerName} model${result.registered.length === 1 ? '' : 's'}.${storageNote}`);
     if (result.registered.length && (!preferredProvider || !state.providers.some(p => p.id === preferredProvider && p.available !== false))) {
       preferredProvider = result.registered[0];
@@ -1293,14 +1293,15 @@ function renderLocalModelsList() {
   if (!saved.length) {
     listEl.innerHTML = '';
   } else {
-    listEl.innerHTML = `<div class="local-saved-head"><span>Saved local models (${saved.length})</span><small>Auto-restored on app launch</small></div>` + saved.map(item => {
-      const netLabel = item.networkClass === 'loopback' ? 'LOCAL ONLY' : item.networkClass === 'lan' ? 'LOCAL LAN' : 'CUSTOM';
+    listEl.innerHTML = `<div class="local-saved-head"><span>Saved local models (${saved.length})</span><small>Connections saved · key storage shown below</small></div>` + saved.map(item => {
+      const netLabel = item.remoteInference ? 'CLOUD VIA ENDPOINT' : item.networkClass === 'loopback' ? 'LOCAL ENDPOINT' : item.networkClass === 'lan' ? 'LOCAL LAN' : 'CUSTOM';
       const paramSummary = formatRecommendedParamsBadge(item.recommendedParameters);
       return `<div class="local-saved-row">
         <div class="local-saved-meta">
           <strong>${modelBrandSvg({ id: item.id, model: item.model, label: item.label || item.model }, 13)}<span>${escapeHTML(item.label || item.model)}</span></strong>
-          <small><code>${escapeHTML(item.model)}</code> · ${escapeHTML(item.baseUrl)} · <span class="meta-chip">${escapeHTML(netLabel)}</span>${item.hasApiKey ? ' · <span class="meta-chip">Bearer key</span>' : ''}${paramSummary ? ` · <span class="meta-chip" title="HuggingFace recommended defaults auto-loaded on first use">Auto: ${escapeHTML(paramSummary)}</span>` : ''}</small>
+          <small><code>${escapeHTML(item.model)}</code> · ${escapeHTML(item.baseUrl)} · <span class="meta-chip">${escapeHTML(netLabel)}</span>${item.reconnectRequired ? ' · <span class="meta-chip">Reconnect key</span>' : item.hasApiKey ? ` · <span class="meta-chip">${item.credentialStorage === 'keychain' ? 'OS credential store' : item.credentialStorage === 'legacy-file' ? 'Legacy key file · migration pending' : 'Key for this session'}</span>` : ''}${paramSummary ? ` · <span class="meta-chip" title="HuggingFace recommended defaults auto-loaded on first use">Auto: ${escapeHTML(paramSummary)}</span>` : ''}</small>
         </div>
+        ${item.reconnectRequired ? `<button type="button" class="button button-quiet" data-reconnect-local-model="${escapeHTML(item.id)}">Reconnect</button>` : ''}
         <button type="button" class="button button-quiet local-remove-btn" data-remove-local-model="${escapeHTML(item.id)}">Remove</button>
       </div>`;
     }).join('');
@@ -1401,7 +1402,8 @@ async function submitLocalModel(override = null) {
     const result = await api('/api/providers/local', { method: 'POST', body: JSON.stringify(payload) });
     if (result.localProviders) state.localProviders = result.localProviders;
     if (result.id && !preferredProvider) { preferredProvider = result.id; try { localStorage.setItem('g0dc0d3.preferredProvider', preferredProvider); } catch {} }
-    setText(feedbackEl, `Saved ${result.provider?.label || result.id} (persisted across restarts).`);
+    const storageNote = result.entry?.credentialStorage === 'session' ? 'Connection saved; the key lasts for this session only.' : result.entry?.reconnectRequired ? 'Connection saved; enter its API key to reconnect.' : 'Connection saved across restarts.';
+    setText(feedbackEl, `${result.provider?.label || result.id}: ${storageNote}`);
     if (!override) {
       if ($('#local-model-name')) $('#local-model-name').value = '';
       if ($('#local-model-label')) $('#local-model-label').value = '';
@@ -1597,7 +1599,8 @@ function renderHuggingFaceInspect(res) {
       ['llama.cpp', res.recipes.llamacpp],
       ['Ollama', res.recipes.ollama],
       ['vLLM', res.recipes.vllm],
-      ['MLX (Apple Silicon)', res.recipes.mlx],
+      ['MLX-LM (Apple Silicon)', res.recipes.mlx],
+      ['MLX-VLM (Apple Silicon)', res.recipes['mlx-vlm']],
       ['HuggingFace TGI', res.recipes.tgi],
     ];
     box.innerHTML = items.map(([name, cmd]) => `<div class="local-hf-recipe-row"><span>${escapeHTML(name)}</span><code>${escapeHTML(cmd)}</code><button type="button" class="button button-quiet" data-copy-hf-cmd="${escapeHTML(cmd)}">Copy</button></div>`).join('');
@@ -1794,6 +1797,20 @@ $('#local-stack-presets')?.addEventListener('click', event => {
   void scanLocalServers({ onlyCustom: true });
 });
 $('#local-models-list')?.addEventListener('click', event => {
+  const reconnect = event.target.closest('[data-reconnect-local-model]');
+  if (reconnect) {
+    const item = state.localProviders?.registered?.find(entry => entry.id === reconnect.dataset.reconnectLocalModel);
+    if (!item) return;
+    selectedLocalStack = item.stack || 'custom';
+    for (const [selector, value] of [['#local-model-url', item.baseUrl], ['#local-model-name', item.model], ['#local-model-label', item.label], ['#local-model-apikey', '']]) {
+      const input = $(selector); if (input) input.value = value || '';
+    }
+    $$('#local-stack-presets .local-preset-chip').forEach(button => button.classList.toggle('is-active', button.dataset.localPreset === selectedLocalStack));
+    $('#local-model-feedback')?.classList.remove('error');
+    setText('#local-model-feedback', 'Enter the API key and choose Detect & connect to reconnect.');
+    $('#local-model-apikey')?.focus();
+    return;
+  }
   const rm = event.target.closest('[data-remove-local-model]');
   if (rm) void removeLocalModel(rm.dataset.removeLocalModel);
 });

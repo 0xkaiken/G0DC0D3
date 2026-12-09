@@ -54,7 +54,7 @@ test('privacy applies to race writers, judge and catalog refresh; fork keeps con
     assert.equal(body.temperature, 0.314159265358979);
     return response('Violet Harbor is remembered.');
   });
-  app.runtime.updatePrivacy({ localOnly: true });
+  await app.runtime.updatePrivacy({ localOnly: true });
   const before = catalogCalls();
   const cached = await app.runtime.catalog.list(true);
   assert.equal(catalogCalls(), before);
@@ -62,7 +62,7 @@ test('privacy applies to race writers, judge and catalog refresh; fork keeps con
   await app.runtime.run(task.id);
   assert.equal(calls, 0);
   assert.equal(app.runtime.getPrivacy().audit.filter(entry => entry.blocked).length, 2);
-  app.runtime.updatePrivacy({ localOnly: false });
+  await app.runtime.updatePrivacy({ localOnly: false });
   app.runtime.resume(task.id);
   await app.runtime.run(task.id);
   assert.equal(calls, 3);
@@ -86,7 +86,7 @@ test('worktree preview matches redacted ZDR request; local-only blocks build and
   const { task } = await api('/api/conversations', { objective: 'Improve a label.', providerIds: ['venice'] });
   const tree = await api(`/api/conversations/${task.id}/repository`, { repository: repo });
   assert.equal(tree.status, 200);
-  app.runtime.updatePrivacy({ strictZdr: true });
+  await app.runtime.updatePrivacy({ strictZdr: true });
   const request = { objective: 'Use New label. ' + secret, files: ['label.txt'], providerIds: ['router'] };
   const preview = await api(`/api/worktrees/${tree.id}/build-preview`, request);
   assert.equal(preview.status, 200);
@@ -108,10 +108,10 @@ test('worktree preview matches redacted ZDR request; local-only blocks build and
   assert.equal(deleted.status, 409);
   assert.equal((await api(`/api/tasks/${task.id}`)).status, 200);
   assert.equal(await readFile(path.join(repo, 'label.txt'), 'utf8'), 'Old label\n');
-  app.runtime.updatePrivacy({ localOnly: true });
+  await app.runtime.updatePrivacy({ localOnly: true });
   const blocked = await api(`/api/worktrees/${tree.id}/build`, request);
   assert.equal(blocked.status, 400);
-  assert.match(blocked.error, /local.only/i);
+  assert.match(blocked.error, /local endpoints only/i);
   assert.equal(calls, 1);
 });
 

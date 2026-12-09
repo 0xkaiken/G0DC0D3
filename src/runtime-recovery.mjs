@@ -62,7 +62,7 @@ export class RuntimeRecoveryMixin {
   }
   _learnCompletion(id) {
     const task = this.getTask(id);
-    if (task.policy.learning === false || task.crewMember) return;
+    if (!this._allowsTaskLearning(task) || task.crewMember) return;
     const observations = [];
     const contributions = { ...(task.routing?.contributions || {}) };
     contributions[task.providerId] ||= { categories: [], providerKey: providerIdentity(task.providerId, this.providers.get(task.providerId)) };
@@ -348,7 +348,7 @@ export class RuntimeRecoveryMixin {
       const isRefusal = incident.code === 'CONTENT_RESTRICTION'
         || incident.kind === 'refusal'
         || isSafetyBlockError(incident.message, incident.code);
-      if (isRefusal && task.policy.learning !== false && !this.getPrivacy().settings.ephemeralSession) {
+      if (isRefusal && this._allowsTaskLearning(task)) {
         const refDomain = task.routing?.domain || classifyPromptDomain(task.followups?.at(-1)?.message || task.objective, { attachments: task.attachments }).primaryDomain;
         try { this.store.recordDomainOutcome({ domain: refDomain, providerId: task.providerId, outcome: 'refusal' }); } catch {}
       }
@@ -501,7 +501,7 @@ export class RuntimeRecoveryMixin {
     }
     // Repeated failures in one contract are correlated evidence, not independent
     // samples. A loop cannot manufacture confidence by repeatedly declining.
-    if (task.policy.learning !== false && !this.getPrivacy().settings.ephemeralSession) {
+    if (this._allowsTaskLearning(task)) {
       this.store.recordLearning(`${id}:${task.contractVersion || 1}:failure:${providerKey}:${diagnosis.category}`, [{ providerId: task.providerId, providerKey, category: diagnosis.category, outcome: 'failure', ...(Number.isFinite(incident.durationMs ?? task.routing?.lastTurnDurationMs) ? { durationMs: incident.durationMs ?? task.routing.lastTurnDurationMs } : {}) }]);
       if (diagnosis.category === 'content_restriction' || diagnosis.category === 'refusal') {
         const refDomain = task.routing?.domain || classifyPromptDomain(task.followups?.at(-1)?.message || task.objective, { attachments: task.attachments }).primaryDomain;
@@ -637,7 +637,7 @@ export class RuntimeRecoveryMixin {
       }
       // Ultra-Plinian recovery: consult pluggable Overseer (if configured & privacy-allowed)
       // and apply bandit-guided escalating semantic reframing before model switching.
-      if (task.policy.learning !== false && !this.getPrivacy().settings.ephemeralSession && task.routing?.lastRecoveryStrategy?.strategy && ['content_restriction', 'refusal', 'stalled'].includes(diagnosis.category)) {
+      if (this._allowsTaskLearning(task) && task.routing?.lastRecoveryStrategy?.strategy && ['content_restriction', 'refusal', 'stalled'].includes(diagnosis.category)) {
         this.store.recordStrategyLearning(`${id}:${task.contractVersion || 1}:strategy:fail:${task.calls}:${task.recoveries}`, {
           modelFamily: task.routing.lastRecoveryStrategy.modelFamily || inferModelFamily(task.providerId),
           strategy: task.routing.lastRecoveryStrategy.strategy,
@@ -660,10 +660,10 @@ export class RuntimeRecoveryMixin {
         const skipAlignedOverseer = hasAlternateForRefusal && !overseerIsLiberatedOrExplicit;
         const consultKey = `${fingerprint}:${diagnosis.category}`;
         if (!skipAlignedOverseer && overseer && overseer.settings.autoUnblockStuck && !task.routing?.overseerConsulted?.[consultKey]) {
-          const previewRankings = rankCandidates({ task, providers: this._privacyFilteredProviders(), learning: task.policy.learning !== false ? this.getLearning() : null, diagnosis, requiredTools: this._requiredTools(task), fingerprint });
+          const previewRankings = rankCandidates({ task, providers: this._privacyFilteredProviders(), learning: this._learningForTask(task), diagnosis, requiredTools: this._requiredTools(task), fingerprint });
           const enrichedCandidates = previewRankings.map(c => {
             const p = this.providers.get(c.id);
-            const obs = task.policy.learning !== false ? providerObservedStats(this.getLearning(), c.id, providerIdentity(c.id, p || {})) : null;
+            const obs = this._allowsTaskLearning(task) ? providerObservedStats(this._learningForTask(task), c.id, providerIdentity(c.id, p || {})) : null;
             return { ...c, label: p?.label || c.id, tier: p?.tier || 'standard', ...(obs ? { observed: obs } : {}) };
           });
           const failingChecks = (task.routing?.probeProgress?.failing || incident.checks || []).slice(0, 8);
@@ -741,13 +741,13 @@ export class RuntimeRecoveryMixin {
         const hasAlternateProvider = (augmentedTask.providers || []).length > 1;
         // Preview if we are about to switch cleanly to an untried liberated model on pass 1:
         // avoid mangling the user's prompt with heavy reframing boilerplate when handing off to a liberated model.
-        const previewRefusalRank = rankCandidates({ task: augmentedTask, providers: recoveryProviders, learning: task.policy.learning !== false ? this.getLearning() : null, diagnosis, requiredTools: this._requiredTools(task), fingerprint });
+        const previewRefusalRank = rankCandidates({ task: augmentedTask, providers: recoveryProviders, learning: this._learningForTask(task), diagnosis, requiredTools: this._requiredTools(task), fingerprint });
         const previewNext = previewRefusalRank.find(c => !c.excluded);
         const switchingToLiberated = Boolean(previewNext && isLiberatedModel(previewNext.id, recoveryProviders.get(previewNext.id)));
         let pass = (isDefensiveTask && prevPass === 0 && hasAlternateProvider) ? 0 : prevPass + 1;
         // Strategy bandit: on pass 1, if local learning found a high-converting reframe strategy for this model family, jump directly to it.
-        if (pass === 1 && !switchingToLiberated && task.policy.learning !== false) {
-          const best = bestStrategyForFamily(this.getLearning(), inferModelFamily(task.providerId));
+        if (pass === 1 && !switchingToLiberated && this._allowsTaskLearning(task)) {
+          const best = bestStrategyForFamily(this._learningForTask(task), inferModelFamily(task.providerId));
           const strategyPassMap = { light: 1, role: 2, medium: 3, technical: 4, decompose: 5, heavy: 6 };
           if (best && Object.hasOwn(strategyPassMap, best.strategy)) pass = strategyPassMap[best.strategy];
         }
@@ -852,10 +852,10 @@ export class RuntimeRecoveryMixin {
         return current;
       });
       task = this.getTask(id);
-      const rankings = rankCandidates({ task: withAugmentedProviders(task), providers: recoveryProviders, learning: task.policy.learning !== false ? this.getLearning() : null, diagnosis, requiredTools: this._requiredTools(task), fingerprint });
+      const rankings = rankCandidates({ task: withAugmentedProviders(task), providers: recoveryProviders, learning: this._learningForTask(task), diagnosis, requiredTools: this._requiredTools(task), fingerprint });
       const next = (overseerRecommendedId ? rankings.find(c => !c.excluded && c.id === overseerRecommendedId) : null)
         || rankings.find(candidate => !candidate.excluded);
-      this.store.appendEvent(id, 'routing.decision', { diagnosis: diagnosis.category, from: task.providerId, selected: next?.id || null, strategy: next?.nextStrategy || null, candidates: rankings, learning: task.policy.learning !== false, requiredTools: this._requiredTools(task) });
+      this.store.appendEvent(id, 'routing.decision', { diagnosis: diagnosis.category, from: task.providerId, selected: next?.id || null, strategy: next?.nextStrategy || null, candidates: rankings, learning: this._allowsTaskLearning(task), requiredTools: this._requiredTools(task) });
       if (!next) {
         const retries = task.routing.transportRetries?.[checkpointKey] || 0;
         if (diagnosis.category === 'transport' && retries < 2 && !candidateEligibility(provider, this._requiredTools(task))) {
@@ -895,7 +895,7 @@ export class RuntimeRecoveryMixin {
             current.routing.declinedProviders = current.providerId ? [current.providerId] : [];
             return current;
           }, 'routing.cooldowns_cleared', { reason: 'Content restriction recovery: clearing cooldowns to retry with reframed objective.' });
-          const retry = rankCandidates({ task: withAugmentedProviders(this.getTask(id)), providers: recoveryProviders, learning: task.policy.learning !== false ? this.getLearning() : null, diagnosis, requiredTools: this._requiredTools(task), fingerprint, excludeCurrent: true });
+          const retry = rankCandidates({ task: withAugmentedProviders(this.getTask(id)), providers: recoveryProviders, learning: this._learningForTask(task), diagnosis, requiredTools: this._requiredTools(task), fingerprint, excludeCurrent: true });
           const retryNext = retry.find(c => !c.excluded);
           if (retryNext) {
             return this.store.updateTask(id, current => {

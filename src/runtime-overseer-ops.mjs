@@ -19,7 +19,7 @@ import { replyOutcome } from './outcomes.mjs';
 import { validatePermissionRules, derivePatternRule, insertTaskAllowRule, DEFAULT_SAFE_PRESET, PERMISSION_PRESETS } from './permissions.mjs';
 import { normalizeEffort } from './context-builder.mjs';
 import { buildModelGroups } from './model-groups.mjs';
-import { TELEMETRY_POLICY, DEFAULT_PRIVACY_SETTINGS, SECURITY_PROFILES, checkProviderPrivacyAllowed, classifyProviderZdr, normalizePrivacySettings } from './privacy.mjs';
+import { TELEMETRY_POLICY, DEFAULT_PRIVACY_SETTINGS, SECURITY_PROFILES, checkProviderPrivacyAllowed, classifyProviderZdr, normalizePrivacySettings, privacyPolicyTightened } from './privacy.mjs';
 import { active, terminal, fault } from './runtime-helpers.mjs';
 
 export class RuntimeOverseerOpsMixin {
@@ -139,7 +139,7 @@ export class RuntimeOverseerOpsMixin {
     }
     return candidates;
   }
-  async previewUltraRoute({ objective = '', files = [], attachments = [], workspaceKind = 'conversation', settings = null } = {}) {
+  async previewUltraRoute({ objective = '', files = [], attachments = [], workspaceKind = 'conversation', settings = null, contextMode = 'unified', policy = null } = {}) {
     const candidates = await this.listRoutableCandidates(workspaceKind);
     const activeSettings = settings ? normalizeRouterSettings(settings, this.getRouterSettings()) : this.getRouterSettings();
     return routeUltraPlinian({
@@ -147,7 +147,7 @@ export class RuntimeOverseerOpsMixin {
       files,
       attachments,
       candidates,
-      learning: this.getLearning(),
+      learning: this._learningForTask({ contextMode, policy }),
       settings: activeSettings
     });
   }
@@ -1030,7 +1030,7 @@ export class RuntimeOverseerOpsMixin {
     if (active.has(liveTask.status) || this.runs.has(id) || this.broker.locks.has(id)) throw fault('TASK_RUNNING', 'Wait for the current turn to finish before flagging a refusal.');
     const provider = this.selectedProvider(task.providerId, task.workspaceKind);
     const providerKey = providerIdentity(task.providerId, provider || {});
-    if (task.policy?.learning !== false && !this.getPrivacy().settings.ephemeralSession) {
+    if (this._allowsTaskLearning(task)) {
       this.store.recordLearning(`${id}:${task.contractVersion || 1}:owner_refusal:${task.calls}:${providerKey}`, [{
         providerId: task.providerId,
         providerKey,
@@ -1129,6 +1129,7 @@ export class RuntimeOverseerOpsMixin {
     return {
       privacy: this.getPrivacy().settings,
       getPrivacy: () => this.getPrivacy().settings,
+      policySignal: this._privacyController.signal,
       extraSecrets: this.outboundSecrets(),
       onOutbound: entry => {
         if (!entry || typeof entry !== 'object') return;
@@ -1154,7 +1155,8 @@ export class RuntimeOverseerOpsMixin {
     if (taskId) return this._lastOutboundRequests?.get(taskId) || null;
     return this._lastOutboundRequest || null;
   }
-  updatePrivacy(patch = {}) {
+  async updatePrivacy(patch = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const current = this.getPrivacy().settings;
     const next = normalizePrivacySettings(patch, current);
     this.store.setLocalState('privacySettings', next);
@@ -1162,6 +1164,31 @@ export class RuntimeOverseerOpsMixin {
     const appliedPreset = appliedProfileKey && SECURITY_PROFILES[appliedProfileKey]?.permissionPreset;
     if (appliedPreset && PERMISSION_PRESETS[appliedPreset]) {
       this.updateGlobalPermissions([...PERMISSION_PRESETS[appliedPreset]]);
+    }
+    if (privacyPolicyTightened(current, next)) {
+      // Revoke the old policy before awaiting anything. Existing requests keep
+      // this signal through retries; new requests capture the new policy.
+      this._privacyController.abort();
+      this._privacyController = new AbortController();
+      const reason = 'Paused because privacy restrictions changed. Resume to use the new policy.';
+      this.autopilot?.pauseAll?.(reason);
+      for (const ctrl of this._bgSweepControllers) ctrl.abort();
+      for (const id of new Set([...this._sidecars.keys(), ...this._vizAborts.keys()])) this._abortTaskSidecars(id);
+      for (const parentId of this.crew.jobs.keys()) if (this.crew.record(parentId)?.status !== 'applying') this.crew.pause(parentId);
+      const runs = [...this.runs.values()].map(entry => entry.promise);
+      for (const id of this.runs.keys()) this.pause(id);
+      const subagentIds = new Set([...this._subagentSessions.keys(), ...[...this._subagentSpawns.values()].map(spawn => spawn.taskId)]);
+      const cleanup = [
+        Promise.allSettled(runs),
+        this.broker.browser.closeAllSessions(),
+        this.broker.daemons.closeAll(),
+        this.dreams?.pauseAll?.(reason),
+        ...(this.northStar?.listRuns?.() || []).filter(run => run.status === 'running').map(run => this.northStar.pauseRun(run.id, reason)),
+        ...[...subagentIds].map(id => this._cleanupTaskSubagents(id)),
+        ...[...new Set(this.providers.values())].map(provider => provider.closeAllSessions?.()),
+      ];
+      const results = await Promise.allSettled(cleanup);
+      if (results.some(result => result.status === 'rejected')) throw fault('PRIVACY_CLEANUP_INCOMPLETE', 'Privacy settings were applied, but some previous work did not stop cleanly. Stop the affected session before continuing.');
     }
     return { ...this.getPrivacy(), permissions: this.getGlobalPermissions() };
   }
@@ -1173,18 +1200,26 @@ export class RuntimeOverseerOpsMixin {
   }
   async burnSession({ includeTasks = false } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const failures = [];
+    const attempt = async (area, work) => {
+      try { await work(); return true; }
+      catch (cause) { failures.push({ area, code: String(cause?.code || 'CLEANUP_FAILED').slice(0, 80) }); return false; }
+    };
+    this._privacyController.abort();
+    this._privacyController = new AbortController();
     this._burnEpoch += 1;
+    this.memoryRecallStatus = { state: 'not_checked' };
     this._lastOutboundRequest = null;
     this._lastOutboundRequests?.clear?.();
     clearWidgetDataCache();
     // Pause all background autonomous loops immediately
-    try { this.autopilot?.pauseAll?.('Stopped by Burn Bag wipe'); } catch {}
-    try { await this.dreams?.pauseAll?.('Stopped by Burn Bag wipe'); } catch {}
-    try {
+    await attempt('autopilot', () => this.autopilot?.pauseAll?.('Stopped by Burn Bag wipe'));
+    await attempt('dream loops', () => this.dreams?.pauseAll?.('Stopped by Burn Bag wipe'));
+    await attempt('scheduled goals', async () => {
       for (const run of this.northStar?.listRuns?.() || []) {
-        if (run.status === 'running') await this.northStar.pauseRun(run.id, 'Stopped by Burn Bag wipe').catch(() => {});
+        if (run.status === 'running') await this.northStar.pauseRun(run.id, 'Stopped by Burn Bag wipe');
       }
-    } catch {}
+    });
     for (const ctrl of [...this._bgSweepControllers]) {
       try { ctrl.abort(); } catch {}
     }
@@ -1193,7 +1228,7 @@ export class RuntimeOverseerOpsMixin {
       this._abortTaskSidecars(id);
     }
     for (const id of new Set([...this._subagentSessions.keys(), ...[...this._subagentSpawns.values()].map(spawn => spawn.taskId)])) {
-      await this._cleanupTaskSubagents(id).catch(() => {});
+      await attempt('subagents', () => this._cleanupTaskSubagents(id));
     }
     this.outboundAudit.clear();
     this.resetLearning();
@@ -1205,20 +1240,20 @@ export class RuntimeOverseerOpsMixin {
     this.store.setLocalState('advisorProposals', []);
     this.store.setLocalState('advisorLastAnalysis', null);
     this.store.setLocalState('advisorDismissed', []);
-    await fs.rm(join(this.store.dataDir, 'visualizers'), { recursive: true, force: true }).catch(() => {});
-    await fs.rm(join(this.store.dataDir, 'overseer-twin.json'), { force: true }).catch(() => {});
-    try { await this.twin?.reset?.(); } catch {}
+    await attempt('visualizers', () => fs.rm(join(this.store.dataDir, 'visualizers'), { recursive: true, force: true }));
+    await attempt('overseer-twin.json', () => fs.rm(join(this.store.dataDir, 'overseer-twin.json'), { force: true }));
+    await attempt('overseer memory', () => this.twin?.reset?.());
     this.deleteRefusalPattern(null);
-    await this.broker.browser.closeAllSessions().catch(() => {});
-    await this.broker.daemons?.closeAll?.().catch(() => {});
+    const browsersCleared = await attempt('browser sessions', () => this.broker.browser.closeAllSessions());
+    await attempt('background processes', () => this.broker.daemons?.closeAll?.());
     this.broker.readImageObs?.clear?.();
-    await Promise.all([...new Set(this.providers.values())].map(p => p?.closeAllSessions?.().catch(() => {})));
+    await Promise.all([...new Set(this.providers.values())].map(p => attempt('provider sessions', () => p?.closeAllSessions?.())));
     let tasksPurged = 0;
     let tasksSkipped = 0;
     if (includeTasks === true) {
       // Pause and drain active runs & crews first so Emergency Burn Bag wipes everything cleanly before VACUUM
       for (const id of [...this.runs.keys()]) {
-        try { this.pause(id); } catch {}
+        await attempt('active chats', () => this.pause(id));
       }
       if (this.runs.size > 0) {
         await Promise.race([
@@ -1228,25 +1263,24 @@ export class RuntimeOverseerOpsMixin {
       }
       // Wipe persistent memories (including FTS5 shadow index & plaintext memory.md), scheduled jobs/runs,
       // benchmark artifacts, native runtime logs, and both disk + in-memory Dreams & NorthStar state on full Burn Bag wipe.
-      this.store.transaction(() => {
-        try {
-          this.store.db.exec('DELETE FROM memories; DELETE FROM memories_fts; DELETE FROM memory_edges; DELETE FROM memory_embeddings; DELETE FROM chat_turns_fts; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;');
-        } catch {
-          try { this.store.db.exec('DELETE FROM memories; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;'); } catch {}
-        }
-      });
-      await fs.rm(join(this.store.dataDir, 'memory.md'), { force: true }).catch(() => {});
-      await fs.rm(join(this.store.dataDir, 'dreams.json'), { force: true }).catch(() => {});
-      await fs.rm(join(this.store.dataDir, 'dreams'), { recursive: true, force: true }).catch(() => {});
-      await fs.rm(join(this.store.dataDir, 'dream-workspaces'), { recursive: true, force: true }).catch(() => {});
-      await fs.rm(join(this.store.dataDir, 'northstar'), { recursive: true, force: true }).catch(() => {});
-      await fs.rm(join(this.store.dataDir, 'latest-benchmark.json'), { force: true }).catch(() => {});
-      await fs.rm(join(this.store.dataDir, 'benchmarks'), { recursive: true, force: true }).catch(() => {});
-      await fs.rm(join(this.store.dataDir, 'native-runtime.log'), { force: true }).catch(() => {});
-      await fs.rm(join(this.store.dataDir, 'native-runtime.log.prev'), { force: true }).catch(() => {});
-      try { await this.dreams?.clearAll?.(); } catch {}
-      try { await this.northStar?.clearAll?.(); } catch {}
-      try { this.autopilot?.clearAll?.(); } catch {}
+      await attempt('memory and schedules', () => this.store.transaction(() => {
+        this.store.db.exec('DELETE FROM memories; DELETE FROM memory_edges; DELETE FROM memory_embeddings; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;');
+        if (this.store.hasMemoryFts) this.store.db.exec('DELETE FROM memories_fts');
+        this.store.clearChatRecall();
+        this.memory.updateControlPolicy({ pinnedIds: [], mutedIds: [] });
+      }));
+      await attempt('memory.md', () => fs.rm(join(this.store.dataDir, 'memory.md'), { force: true }));
+      await attempt('dreams.json', () => fs.rm(join(this.store.dataDir, 'dreams.json'), { force: true }));
+      await attempt('dreams', () => fs.rm(join(this.store.dataDir, 'dreams'), { recursive: true, force: true }));
+      await attempt('dream-workspaces', () => fs.rm(join(this.store.dataDir, 'dream-workspaces'), { recursive: true, force: true }));
+      await attempt('northstar', () => fs.rm(join(this.store.dataDir, 'northstar'), { recursive: true, force: true }));
+      await attempt('latest-benchmark.json', () => fs.rm(join(this.store.dataDir, 'latest-benchmark.json'), { force: true }));
+      await attempt('benchmarks', () => fs.rm(join(this.store.dataDir, 'benchmarks'), { recursive: true, force: true }));
+      await attempt('native-runtime.log', () => fs.rm(join(this.store.dataDir, 'native-runtime.log'), { force: true }));
+      await attempt('native-runtime.log.prev', () => fs.rm(join(this.store.dataDir, 'native-runtime.log.prev'), { force: true }));
+      await attempt('dream state', () => this.dreams?.clearAll?.());
+      await attempt('goal state', () => this.northStar?.clearAll?.());
+      await attempt('autopilot state', () => this.autopilot?.clearAll?.());
       for (const task of this.store.listTaskSummaries()) {
         if (task.crewMember) continue;
         if (active.has(task.status) || this.runs.has(task.id) || this.crew.busy(task.id)) {
@@ -1256,18 +1290,26 @@ export class RuntimeOverseerOpsMixin {
         try {
           await this.purgeTask(task.id);
           tasksPurged += 1;
-        } catch {
+        } catch (cause) {
+          failures.push({ area: 'saved chats', code: String(cause?.code || 'CLEANUP_FAILED').slice(0, 80) });
           tasksSkipped += 1;
         }
       }
-      this.store.shredAndCompact();
+      tasksSkipped = this.store.listTaskSummaries().length;
+      if (tasksSkipped) failures.push({ area: 'saved chats', code: 'TASKS_REMAIN' });
+      await attempt('database compaction', () => {
+        if (!this.store.shredAndCompact()) throw fault('COMPACTION_INCOMPLETE', 'Database compaction did not complete.');
+      });
       clearSnapshotFileCache();
     }
     clearWidgetDataCache();
-    try { await this._onBurnSession?.({ includeTasks }); } catch {}
+    await attempt('local engine', () => this._onBurnSession?.({ includeTasks }));
+    await attempt('MCP session credentials', () => this.broker.mcpRegistry.clearTransient());
     return {
-      burned: true,
-      cleared: { audit: true, learning: true, browsers: true, tasksPurged, tasksSkipped },
+      burned: failures.length === 0,
+      partial: failures.length > 0,
+      failures,
+      cleared: { audit: true, learning: true, browsers: browsersCleared, tasksPurged, tasksSkipped },
       privacy: this.getPrivacy(),
       overseer: this.getOverseer(),
     };

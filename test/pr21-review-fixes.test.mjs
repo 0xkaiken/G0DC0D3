@@ -11,7 +11,6 @@ import {
   probeMcpServer,
   callMcpServerTool,
   upsertMcpServer,
-  resolveMcpSpawnCommand,
 } from '../src/mcp-registry.mjs';
 import { Broker, taskTools } from '../src/broker.mjs';
 import { Store } from '../src/store.mjs';
@@ -29,7 +28,7 @@ const execFileAsync = promisify(execFile);
 const ROOT = path.resolve(import.meta.dirname, '..');
 
 async function makeTempDir(prefix) {
-  return fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)));
 }
 
 async function writeMockMcpServer(dir, targetUrl) {
@@ -175,7 +174,7 @@ test('[P1-1] MCP Airgap blocks outbound connections during both probe and tool e
     const baseUrl = await app.listen(0);
     try {
       await upsertMcpServer(app.runtime.store.dataDir, { name: 'http-airgap', command: 'node', args: [scriptPath] });
-      app.runtime.updatePrivacy({ localOnly: true });
+      await app.runtime.updatePrivacy({ localOnly: true });
       const res = await fetch(`${baseUrl}/api/mcp/servers/http-airgap/probe`, {
         method: 'POST',
         headers: { 'x-g0d-request': '1' },
@@ -765,19 +764,6 @@ rl.on('line', async (line) => {
   await fs.writeFile(scriptPath, code, 'utf8');
 
   try {
-    // Verify Linux bwrap args explicitly mount scriptPath (--ro-bind), workDir (--bind), and --unshare-net
-    const linuxLaunch = resolveMcpSpawnCommand('node', [scriptPath, workDir], true, {
-      platform: 'linux',
-      bwrapPath: '/usr/bin/bwrap',
-      writablePaths: [workDir],
-    });
-    assert.equal(linuxLaunch.ok, true);
-    assert.ok(linuxLaunch.args.includes('--unshare-net'), 'Linux bwrap must retain --unshare-net');
-    const roIdx = linuxLaunch.args.indexOf(scriptPath);
-    assert.ok(roIdx > 0 && linuxLaunch.args[roIdx - 1] === '--ro-bind', `Expected --ro-bind for scriptPath in ${JSON.stringify(linuxLaunch.args)}`);
-    const rwIdx = linuxLaunch.args.indexOf(workDir);
-    assert.ok(rwIdx > 0 && linuxLaunch.args[rwIdx - 1] === '--bind', `Expected --bind for writable workDir in ${JSON.stringify(linuxLaunch.args)}`);
-
     // Live execution on host OS (macOS Seatbelt or Linux bwrap): local read/write succeeds while network is blocked
     const res = await callMcpServerTool(
       { name: 'fs-mcp', command: 'node', args: [scriptPath, workDir] },

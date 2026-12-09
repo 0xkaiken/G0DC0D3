@@ -82,6 +82,7 @@ export async function neutralizeRepoGitConfigFlags(repoRoot) {
   return extra;
 }
 
+/** @param {string[]} args @param {{cwd?: string, timeout?: number}} [options] */
 async function run(args, { cwd, timeout = 5000 } = {}) {
   const extraFlags = cwd ? await neutralizeRepoGitConfigFlags(cwd) : [];
   return new Promise((resolve, reject) => {

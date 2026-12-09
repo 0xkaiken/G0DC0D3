@@ -86,10 +86,13 @@ test('Batch 7 #1: Runtime.outboundOptions() exposes live getPrivacy and AcpHarne
 
     const draftPromise = acp.draft([{ role: 'user', content: 'Summarize this' }], undefined, 500, {}, outbound);
     await new Promise(r => setTimeout(r, 30));
-    runtime.updatePrivacy({ localOnly: true });
+    await runtime.updatePrivacy({ localOnly: true });
     const res = await draftPromise;
     assert.equal(res.type, 'error');
-    assert.equal(res.code, 'PRIVACY_LOCAL_ONLY');
+    assert.equal(outbound.policySignal.aborted, true, 'tightening privacy revokes the in-flight request');
+    assert.equal(res.code, 'cancelled');
+    const fresh = await acp.draft([{ role: 'user', content: 'New request' }], undefined, 500, {}, runtime.outboundOptions());
+    assert.equal(fresh.code, 'PRIVACY_LOCAL_ONLY', 'new requests must still fail the live privacy gate');
 
     const lines = (await fs.readFile(logPath, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
     assert.equal(lines.some(l => l.method === 'session/prompt'), false, 'session/prompt must never be dispatched after localOnly flip');

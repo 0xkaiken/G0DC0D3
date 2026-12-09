@@ -97,6 +97,7 @@ export const CLI_INFERENCE_CONSENT = Object.freeze({
     'Requests use your existing account. Provider terms, retention policies, usage limits, and any charges apply.',
     'G0DM0D3 does not copy your login credentials. The CLI manages authentication.',
     'Adding a model grants no workspace command permissions or command network access. Those are controlled per workspace.',
+    'Installed CLIs run as trusted applications under your account. The G0DM0D3 tool sandbox does not contain the CLI application itself.',
     'Discovery and connection send no model prompts. Disconnect at any time in Settings → Models.'
   ]
 });

@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import { PERMISSION_PRESETS } from '../permissions.mjs';
 import { discoverHooks } from '../hooks.mjs';
+import { sendOwnerData } from '../data-export.mjs';
 import { discoverSkills, saveUserSkill, deleteUserSkill } from '../skills.mjs';
 
 async function canonicalProjectScope(rawPath) {
@@ -101,8 +102,12 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
   if (req.method === 'DELETE' && url.pathname === '/api/learning') { await readBody(req); send(res, 200, runtime.resetLearning()); return true; }
 
   if (req.method === 'GET' && url.pathname === '/api/privacy') { send(res, 200, runtime.getPrivacy()); return true; }
+  if (req.method === 'GET' && url.pathname === '/api/privacy/export') {
+    await sendOwnerData(res, runtime.store);
+    return true;
+  }
   if (req.method === 'PATCH' && url.pathname === '/api/privacy') {
-    const updated = runtime.updatePrivacy(await readBody(req));
+    const updated = await runtime.updatePrivacy(await readBody(req));
     if (updated?.settings?.ephemeralSession === true) {
       await runtime.dreams?.pauseAll?.('Paused automatically: Ephemeral / Burn Bag mode active.').catch?.(() => {});
     }
@@ -172,10 +177,6 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/memory') {
-    if (isEphemeral()) {
-      send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory saves are paused.', code: 'EPHEMERAL_SESSION' });
-      return true;
-    }
     const body = await readBody(req);
     let scope = body.scope || 'global';
     if (scope === 'project') {
@@ -184,6 +185,10 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
       scope = await canonicalProjectScope(task.sourcePath || task.workspace);
     } else if (typeof scope === 'string' && scope.startsWith('project:')) {
       scope = await canonicalProjectScope(scope.slice(8));
+    }
+    if (isEphemeral()) {
+      send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory saves are paused.', code: 'EPHEMERAL_SESSION' });
+      return true;
     }
     const result = runtime.memory.saveMemory({
       title: body.title,
@@ -199,11 +204,11 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/memory/forget') {
+    const body = await readBody(req);
     if (isEphemeral()) {
       send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
       return true;
     }
-    const body = await readBody(req);
     const result = runtime.memory.forgetMemories({
       query: body.query,
       scope: body.scope || null,
@@ -215,11 +220,11 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/memory/consolidate') {
+    const body = await readBody(req);
     if (isEphemeral()) {
       send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
       return true;
     }
-    const body = await readBody(req);
     const result = runtime.memory.consolidateMemories({
       scope: body.scope || null,
       staleDays: body.staleDays || 60,
@@ -232,13 +237,17 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     const scope = url.searchParams.get('scope') || null;
     const kind = url.searchParams.get('kind') || null;
     const status = url.searchParams.get('status') || 'all';
-    const ov = runtime.memory.getOverview({ query: q, scope, kind, status });
+    const offset = Number(url.searchParams.get('offset') || 0);
+    const ov = runtime.memory.getOverview({ query: q, scope, kind, status, offset });
     const tasks = runtime.store?.listTaskSummaries?.() || [];
     const twinSamples = runtime.twin?.getState?.()?.profile?.sampleCount || 0;
     const dreamsCount = runtime.dreams?.summary?.()?.total || 0;
     send(res, 200, {
       ...ov,
+      recallStatus: runtime.memoryRecallStatus || { state: 'not_checked' },
       dataVault: {
+        directory: runtime.store.dataDir,
+        protection: process.platform === 'win32' ? 'os-account' : 'owner-only-posix',
         memoriesCount: ov.stats.total,
         tasksCount: tasks.length,
         twinSamples,
@@ -259,32 +268,32 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     return true;
   }
   if (req.method === 'PATCH' && url.pathname === '/api/memory/policy') {
+    const body = await readBody(req);
     if (isEphemeral()) {
       send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
       return true;
     }
-    const body = await readBody(req);
     const policy = runtime.memory.updateControlPolicy(body);
     send(res, 200, { policy });
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/memory/bulk') {
+    const body = await readBody(req);
     if (isEphemeral()) {
       send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
       return true;
     }
-    const body = await readBody(req);
     const result = runtime.memory.bulkAction(body.ids, body.action);
     send(res, 200, result);
     return true;
   }
   const memoryIdMatch = url.pathname.match(/^\/api\/memory\/([^/]+)$/);
   if (memoryIdMatch && req.method === 'PATCH') {
+    const body = await readBody(req);
     if (isEphemeral()) {
       send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
       return true;
     }
-    const body = await readBody(req);
     const result = runtime.memory.updateMemory(decodeURIComponent(memoryIdMatch[1]), body);
     send(res, 200, result);
     return true;

@@ -197,6 +197,7 @@ export function normalizeSavedDirectories(raw) {
   return list.slice(0, 50);
 }
 
+/** @param {{path?: string, label?: string, maxAccess?: string}} [input] */
 export async function createSavedDirectoryRecord(input = {}) {
   if (!input || typeof input !== 'object') throw boundaryError('INVALID_DIRECTORY', 'Provide a directory path.');
   const maxAccess = input.maxAccess === undefined ? 'ro' : input.maxAccess;
@@ -217,6 +218,7 @@ export async function createSavedDirectoryRecord(input = {}) {
   };
 }
 
+/** @param {{dirPath?: string, access?: string, alias?: string, savedEntry?: any, primaryRoot?: string, existingGrants?: any[]}} [options] */
 export async function createSessionDirectoryGrant({
   dirPath,
   access = 'ro',

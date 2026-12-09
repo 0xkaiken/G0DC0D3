@@ -100,7 +100,7 @@ test('Brain 2.0 auto-learns durable user preferences & Conclave verdicts, respec
     assert.ok(discovered.some(s => s.name === 'esm-service-scaffold'), 'Saved skill must be immediately discoverable');
 
     // 3. Ephemeral (Burn Bag) mode MUST block auto-learning AND save-skill (403 EPHEMERAL_SESSION)
-    app.runtime.updatePrivacy({ applyProfile: 'hardened' });
+    await app.runtime.updatePrivacy({ applyProfile: 'hardened' });
     const countBefore = app.runtime.memory.listMemories({ limit: 100 }).memories.length;
     const ephemTask = await app.runtime.createTask({
       title: 'Secret Red Team Note',

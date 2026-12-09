@@ -17,6 +17,7 @@ import { detectRefusal } from './routing.mjs';
 import {
   CLI_NO_TELEMETRY_ENV,
   DEFAULT_PRIVACY_SETTINGS,
+  withPolicySignal,
   applyZdrRequestPolicy,
   checkProviderPrivacyAllowed,
   environmentSecrets,
@@ -107,7 +108,8 @@ export class CodexProvider {
     this.capabilities=providerCapabilities(false,'bridge');
     this.children=new Set();this.closed=false;this.closePromise=null;
   }
-  async turn(context,{signal,turnTimeoutMs,onDelta,privacy=DEFAULT_PRIVACY_SETTINGS,onOutbound,extraSecrets}={}) {
+  async turn(context,{signal,policySignal,turnTimeoutMs,onDelta,privacy=DEFAULT_PRIVACY_SETTINGS,onOutbound,extraSecrets}={}) {
+    signal = withPolicySignal(signal, policySignal);
     if(this.closed)throw Object.assign(new Error('Codex provider is closed'),{code:'PROVIDER_CLOSED',retryable:false});
     const environment=cliEnvironments.get(this);
     if(!environment)throw Object.assign(new Error('Codex provider is closed'),{code:'PROVIDER_CLOSED',retryable:false});
@@ -247,7 +249,8 @@ export class CodexProvider {
     return{type:'message',text:value.text||'',finish:value.finish||'done',...meta};
     } finally { await fs.rm(schemaDir,{recursive:true,force:true}); }
   }
-  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { policySignal, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+    signal = withPolicySignal(signal, policySignal);
     if (this.closed) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Codex provider is closed.', retryable: false };
     const environment = cliEnvironments.get(this);
     if (!environment) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Codex provider is closed.', retryable: false };
@@ -304,7 +307,8 @@ export class ClaudeCodeProvider extends CodexProvider {
     this.cliSettings=normalizeCliSettings('claude',cliSettings);
     this.accounting='CLI turns and reported tokens; underlying provider attempts are opaque';
   }
-  async turn(context,{signal,turnTimeoutMs,privacy=DEFAULT_PRIVACY_SETTINGS,onOutbound,extraSecrets}={}) {
+  async turn(context,{signal,policySignal,turnTimeoutMs,privacy=DEFAULT_PRIVACY_SETTINGS,onOutbound,extraSecrets}={}) {
+    signal = withPolicySignal(signal, policySignal);
     if(this.closed)throw Object.assign(new Error('Claude Code provider is closed'),{code:'PROVIDER_CLOSED',retryable:false});
     if(signal?.aborted)throw Object.assign(new Error('Claude Code bridge cancelled'),{code:'cancelled'});
     const gate = checkProviderPrivacyAllowed(this, privacy);
@@ -365,7 +369,8 @@ export class ClaudeCodeProvider extends CodexProvider {
       return value.type==='tool'?{type:'tool',calls:normalizeCalls(value.calls,toolAliases(tools),tools),...meta}:{type:'message',text:value.text,finish:value.finish,...meta};
     } finally {await fs.rm(working,{recursive:true,force:true});}
   }
-  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { policySignal, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+    signal = withPolicySignal(signal, policySignal);
     if (this.closed) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Claude Code provider is closed.', retryable: false };
     if (signal?.aborted) return { type: 'error', code: 'cancelled', message: 'Claude Code request cancelled.', retryable: false };
     const gate = checkProviderPrivacyAllowed(this, privacy);
@@ -566,7 +571,8 @@ export class GeminiCliProvider extends CodexProvider {
     this.tier = inferProviderTier({ id, model: model || 'gemini-2.5-pro' });
     this.accounting = 'CLI turns and reported stats; underlying provider attempts are opaque';
   }
-  async turn(context, { signal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+  async turn(context, { signal, policySignal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+    signal = withPolicySignal(signal, policySignal);
     if (this.closed) throw Object.assign(new Error('Gemini CLI provider is closed'), { code: 'PROVIDER_CLOSED', retryable: false });
     if (signal?.aborted) throw Object.assign(new Error('Gemini CLI bridge cancelled'), { code: 'cancelled' });
     const gate = checkProviderPrivacyAllowed(this, privacy);
@@ -611,7 +617,8 @@ export class GeminiCliProvider extends CodexProvider {
       return { ...decision, usage, model: this.model || 'gemini-cli-default', evidenceKind: 'live_gemini_cli', accounting: this.accounting };
     } finally { await fs.rm(working, { recursive: true, force: true }); }
   }
-  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { policySignal, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+    signal = withPolicySignal(signal, policySignal);
     if (this.closed) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Gemini CLI provider is closed.', retryable: false };
     if (signal?.aborted) return { type: 'error', code: 'cancelled', message: 'Gemini CLI request cancelled.', retryable: false };
     const gate = checkProviderPrivacyAllowed(this, privacy);
@@ -806,7 +813,8 @@ export class AntigravityCliProvider extends CodexProvider {
       throw err;
     }
   }
-  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy, onOutbound, extraSecrets, onDelta } = {}) {
+  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { policySignal, privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy, onOutbound, extraSecrets, onDelta } = {}) {
+    signal = withPolicySignal(signal, policySignal);
     if (this.closed) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Antigravity CLI provider is closed.', retryable: false };
     if (signal?.aborted) return { type: 'error', code: 'cancelled', message: 'Antigravity CLI request cancelled.', retryable: false };
     const currentPrivacy = () => (typeof getPrivacy === 'function' ? getPrivacy() : privacy);
@@ -908,7 +916,8 @@ export class AntigravityCliProvider extends CodexProvider {
       await fs.rm(working, { recursive: true, force: true });
     }
   }
-  async turn(context, { signal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy, getPermissionRules, onOutbound, extraSecrets, onDelta } = {}) {
+  async turn(context, { signal, policySignal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy, getPermissionRules, onOutbound, extraSecrets, onDelta } = {}) {
+    signal = withPolicySignal(signal, policySignal);
     if (this.closed) throw Object.assign(new Error('Antigravity CLI provider is closed'), { code: 'PROVIDER_CLOSED', retryable: false });
     if (signal?.aborted) throw Object.assign(new Error('Antigravity CLI bridge cancelled'), { code: 'cancelled' });
     const gate = checkProviderPrivacyAllowed(this, privacy);
@@ -1411,7 +1420,8 @@ export class AcpHarnessProvider {
     return { client, effectiveCwd, sandboxHandlers };
   }
 
-  async draft(messages = [], signal, _maxTokens = 2000, _params = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy = null, onOutbound, extraSecrets, onDelta } = {}) {
+  async draft(messages = [], signal, _maxTokens = 2000, _params = {}, { policySignal, privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy = null, onOutbound, extraSecrets, onDelta } = {}) {
+    signal = withPolicySignal(signal, policySignal);
     if (this.closed) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'ACP harness provider is closed.', retryable: false };
     if (signal?.aborted) return { type: 'error', code: 'cancelled', message: 'ACP request cancelled.', retryable: false };
     const currentPrivacy = () => (typeof getPrivacy === 'function' ? (getPrivacy() || DEFAULT_PRIVACY_SETTINGS) : privacy);
@@ -1477,7 +1487,8 @@ export class AcpHarnessProvider {
     }
   }
 
-  async turn(context, { signal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy = null, getPermissionRules = null, onOutbound, extraSecrets, onDelta } = {}) {
+  async turn(context, { signal, policySignal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy = null, getPermissionRules = null, onOutbound, extraSecrets, onDelta } = {}) {
+    signal = withPolicySignal(signal, policySignal);
     if (this.closed) throw Object.assign(new Error('ACP harness provider is closed'), { code: 'PROVIDER_CLOSED', retryable: false });
     if (signal?.aborted) throw Object.assign(new Error('ACP harness cancelled'), { code: 'cancelled', retryable: false });
     const currentPrivacy = () => (typeof getPrivacy === 'function' ? (getPrivacy() || DEFAULT_PRIVACY_SETTINGS) : privacy);
@@ -1801,7 +1812,8 @@ export class CopilotCliProvider extends CodexProvider {
     this.tier = inferProviderTier({ id, model: model || 'gpt-5' });
     this.accounting = 'CLI turns; underlying provider attempts are opaque';
   }
-  async turn(context, { signal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+  async turn(context, { signal, policySignal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+    signal = withPolicySignal(signal, policySignal);
     if (this.closed) throw Object.assign(new Error('GitHub Copilot provider is closed'), { code: 'PROVIDER_CLOSED', retryable: false });
     if (signal?.aborted) throw Object.assign(new Error('GitHub Copilot bridge cancelled'), { code: 'cancelled' });
     const gate = checkProviderPrivacyAllowed(this, privacy);
@@ -1834,7 +1846,8 @@ export class CopilotCliProvider extends CodexProvider {
       return { ...decision, usage: null, model: this.model || 'copilot-cli-default', evidenceKind: 'live_copilot_cli', accounting: this.accounting };
     } finally { await fs.rm(working, { recursive: true, force: true }); }
   }
-  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { policySignal, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+    signal = withPolicySignal(signal, policySignal);
     if (this.closed) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'GitHub Copilot provider is closed.', retryable: false };
     if (signal?.aborted) return { type: 'error', code: 'cancelled', message: 'GitHub Copilot request cancelled.', retryable: false };
     const gate = checkProviderPrivacyAllowed(this, privacy);
@@ -1895,7 +1908,8 @@ export class GrokCliProvider extends CodexProvider {
     if (effectiveEffort) args.push('--effort', effectiveEffort);
     return args;
   }
-  async turn(context, { signal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+  async turn(context, { signal, policySignal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+    signal = withPolicySignal(signal, policySignal);
     if (this.closed) throw Object.assign(new Error('Grok CLI provider is closed'), { code: 'PROVIDER_CLOSED', retryable: false });
     if (signal?.aborted) throw Object.assign(new Error('Grok CLI bridge cancelled'), { code: 'cancelled' });
     const gate = checkProviderPrivacyAllowed(this, privacy);
@@ -1926,7 +1940,8 @@ export class GrokCliProvider extends CodexProvider {
       return { ...decision, usage: null, model: this.model || 'grok-cli-default', evidenceKind: 'live_grok_cli', accounting: this.accounting };
     } finally { await fs.rm(working, { recursive: true, force: true }); }
   }
-  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { policySignal, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+    signal = withPolicySignal(signal, policySignal);
     if (this.closed) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Grok CLI provider is closed.', retryable: false };
     if (signal?.aborted) return { type: 'error', code: 'cancelled', message: 'Grok CLI request cancelled.', retryable: false };
     const gate = checkProviderPrivacyAllowed(this, privacy);

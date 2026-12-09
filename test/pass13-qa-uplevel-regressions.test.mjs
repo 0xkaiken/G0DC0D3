@@ -156,7 +156,7 @@ test('runtime: Airgap Lockdown blocks non-local cloud provider turns and logs bl
     await fs.rm(dir, { recursive: true, force: true });
   });
 
-  runtime.updatePrivacy({ applyProfile: 'lockdown' });
+  await runtime.updatePrivacy({ applyProfile: 'lockdown' });
   const task = await runtime.createTask({
     title: 'Airgap block test',
     objective: 'Reply hi',
