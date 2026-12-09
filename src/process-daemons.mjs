@@ -139,6 +139,7 @@ export class ProcessDaemonPool {
       if (process.platform === 'win32') {
         const helper = await ensureWinSandboxHelper();
         const staged = await ensureSandboxNodeExecutable(runtime.nodeFile, helper);
+        if (runtime.npmRoot) extraReadOnlyRoots.push(runtime.npmRoot);
         const appData = path.join(home, 'AppData', 'Roaming');
         const localAppData = path.join(home, 'AppData', 'Local');
         await fs.mkdir(appData, { recursive: true });
@@ -148,6 +149,7 @@ export class ProcessDaemonPool {
         const comspec = process.env.ComSpec || path.join(sys32, 'cmd.exe');
         const winBinCandidates = [
           path.dirname(staged.nodeFile),
+          ...(runtime.npmRoot ? [path.dirname(runtime.nodeFile)] : []),
           ...(sourceDeps?.binDir ? [sourceDeps.binDir] : []),
           ...toolchainRoots,
           ...windowsCliSearchDirs().filter(d => toolchainRoots.some(r => isPathWithin(d, r))),
@@ -172,7 +174,7 @@ export class ProcessDaemonPool {
           TMPDIR: temporary,
           TMP: temporary,
           TEMP: temporary,
-          NODE_OPTIONS: '--preserve-symlinks-main --preserve-symlinks --test-isolation=none',
+          NODE_OPTIONS: '--preserve-symlinks-main --preserve-symlinks',
           PYTHONUTF8: '1',
           PYTHONIOENCODING: 'utf-8',
           LANG: 'en_US.UTF-8',
@@ -232,6 +234,7 @@ export class ProcessDaemonPool {
           denyFiles,
           readOnlyOverrideDirs,
           placeholderDirs,
+          roFiles: runtime.runtimeFiles,
           env: winEnv,
           network: effectiveNetwork,
           allowLoopback: true,

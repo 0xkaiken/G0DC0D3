@@ -1059,7 +1059,7 @@ internal sealed class MainForm : Form
         {
             BasicLimitInformation = new JOBOBJECT_BASIC_LIMIT_INFORMATION
             {
-                LimitFlags = 0x2000 // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                LimitFlags = 0x2000 | 0x1000 // KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK; AppContainer children get their own job.
             }
         };
         var len = Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>();

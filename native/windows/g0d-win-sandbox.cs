@@ -133,6 +133,9 @@ namespace G0DWinSandbox
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
         // --- Power / Keep-Awake & Process Watch ---
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint SetThreadExecutionState(uint esFlags);
@@ -1055,6 +1058,12 @@ namespace G0DWinSandbox
                     loopbackAdded = ModifyLoopbackExemption(acSidPtr, true);
                 }
 
+                if ((network || allowLoopback) && !loopbackAdded)
+                {
+                    Console.Error.WriteLine("Could not apply the Windows AppContainer loopback exemption. Check local Windows policy and permissions.");
+                    return 126;
+                }
+
                 if (capSidStrings.Count > 0)
                 {
                     int elemSize = Marshal.SizeOf(typeof(SID_AND_ATTRIBUTES));
@@ -1194,7 +1203,8 @@ namespace G0DWinSandbox
                 if (!AssignProcessToJobObject(hJob, pi.hProcess))
                 {
                     int winErr = Marshal.GetLastWin32Error();
-                    TerminateJobObject(hJob, 126);
+                    TerminateProcess(pi.hProcess, 126);
+                    WaitForSingleObject(pi.hProcess, 5000);
                     CloseHandle(pi.hThread);
                     CloseHandle(pi.hProcess);
                     Console.Error.WriteLine("AssignProcessToJobObject failed (Win32 error " + winErr + ").");

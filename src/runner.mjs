@@ -928,6 +928,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     if (process.platform === 'win32') {
       const helper = await ensureWinSandboxHelper();
       const staged = await ensureSandboxNodeExecutable(node, helper);
+      if (runtime.npmRoot) extraReadOnlyRoots.push(runtime.npmRoot);
       const appData = path.join(home, 'AppData', 'Roaming');
       const localAppData = path.join(home, 'AppData', 'Local');
       await fs.mkdir(appData, { recursive: true });
@@ -941,6 +942,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       const ghCliDir = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'GitHub CLI');
       const winBinCandidates = [
         path.dirname(staged.nodeFile),
+        ...(runtime.npmRoot ? [path.dirname(node)] : []),
         ...(!allowGhAuth && sourceDeps?.binDir ? [sourceDeps.binDir] : []),
         ...toolchainRoots,
         ...windowsCliSearchDirs().filter(d => toolchainRoots.some(r => isPathWithin(d, r))),
@@ -976,7 +978,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         TMPDIR: temporary,
         TMP: temporary,
         TEMP: temporary,
-        NODE_OPTIONS: '--preserve-symlinks-main --preserve-symlinks --test-isolation=none',
+        NODE_OPTIONS: '--preserve-symlinks-main --preserve-symlinks',
         PYTHONUTF8: '1',
         PYTHONIOENCODING: 'utf-8',
         LANG: 'en_US.UTF-8',
@@ -1064,6 +1066,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
           env: winEnv,
           network: effectiveNetwork,
           timeoutMs: 5000,
+          roFiles: runtime.runtimeFiles,
           stdinMode: 'cancel-on-eof',
         });
         const probeManifestPath = path.join(scratch, 'probe-manifest.json');
@@ -1106,6 +1109,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         env: winEnv,
         network: effectiveNetwork,
         timeoutMs: effectiveRunTimeout,
+        roFiles: runtime.runtimeFiles,
         stdinMode: 'cancel-on-eof',
       });
       const runManifestPath = path.join(scratch, 'run-manifest.json');
