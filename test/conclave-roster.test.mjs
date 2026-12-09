@@ -116,8 +116,10 @@ test('Conclave Roster API CRUD, live stats preview, custom agent.spawn hydration
     await pool.evaluate('roster-ui', {
       expression: `window.__RE=[]; window.addEventListener('error', e => window.__RE.push(e.message)); true;`
     });
-    const dlgs = JSON.parse((await pool.evaluate('roster-ui', { expression: `[...document.querySelectorAll('dialog[open]')].map(d => d.id)` })).result);
-    if (dlgs.length) await pool.act('roster-ui', { action: 'press', key: 'Escape', waitMs: 180 }, { privacy: { localOnly: false } });
+    await pool.evaluate('roster-ui', {
+      expression: `document.querySelectorAll('dialog[open]').forEach(d => d.close()); true;`
+    });
+    await pool.act('roster-ui', { action: 'wait', selector: '#conclave-toggle-btn', waitMs: 1500 }, { privacy: { localOnly: false } });
 
     await pool.act('roster-ui', { action: 'click', selector: '#conclave-toggle-btn', waitMs: 300 }, { privacy: { localOnly: false } });
     await pool.act('roster-ui', { action: 'click', selector: '[data-conclave-lens="roster"]', waitMs: 450 }, { privacy: { localOnly: false } });

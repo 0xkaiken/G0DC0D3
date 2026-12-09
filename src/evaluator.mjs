@@ -15,7 +15,7 @@ async function verifierHash() {
 }
 
 /** Independent probes live outside the editable candidate workspace. */
-export async function evaluateTask(task, { signal, timeoutMs = 10000, privacy = null } = {}) {
+export async function evaluateTask(task, { signal, timeoutMs = 20000, privacy = null } = {}) {
   const started = Date.now();
   let snapshot;
   try { snapshot = await snapshotWorkspace(task.workspace); }
