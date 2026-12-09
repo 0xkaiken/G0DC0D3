@@ -18,6 +18,7 @@ import { parseMarkdownTranscript, parseUploadedExport } from '../src/chat-import
 import { rankCandidates } from '../src/routing.mjs';
 import { createVeniceCatalog, veniceEndpoint } from '../src/venice-catalog.mjs';
 import { HttpProvider } from '../src/providers-http.mjs';
+import { ensureWinSandboxHelper } from '../src/win-native.mjs';
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -91,6 +92,11 @@ test('2. Windows packaging includes bench and data, and staged packaged layout s
     await cp(path.join(REPO_ROOT, dirName), path.join(stageDir, dirName), { recursive: true });
   }
   await cp(path.join(REPO_ROOT, 'package.json'), path.join(stageDir, 'package.json'));
+  if (process.platform === 'win32') {
+    const helper = path.join(stageDir, 'native', 'windows', 'bin', 'g0d-win-sandbox.exe');
+    await mkdir(path.dirname(helper), { recursive: true });
+    await cp(await ensureWinSandboxHelper(), helper);
+  }
 
   const freePort = await new Promise((resolve, reject) => {
     const srv = net.createServer();

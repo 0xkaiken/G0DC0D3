@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { Runtime } from '../src/runtime.mjs';
 import { adoptSubagentWorktree, createSubagentSession } from '../src/subagents.mjs';
 import { resolveAuthenticatedGh, shellQuote } from '../src/runner.mjs';
+import { buildWindowsSandboxManifest } from '../src/win-native.mjs';
 
 async function fixture(t) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-boundaries-')));
@@ -127,7 +128,12 @@ test('authenticated gh binds an absolute host executable and rejects dependency 
   const result = await resolveAuthenticatedGh('gh pr view 24 --json title', options);
   assert.equal(result.binary, hostGh);
   if (process.platform === 'win32') {
-    assert.equal(result.command, `"${hostGh}" pr view 24 --json title`);
+    assert.deepEqual(result.args, ['pr', 'view', '24', '--json', 'title']);
+    // The Windows dispatch must use argv rather than a cmd.exe command line.
+    const manifest = buildWindowsSandboxManifest({ exe: result.binary, args: result.args, cwd: root });
+    assert.equal(manifest.exe, hostGh);
+    assert.deepEqual(manifest.args, result.args);
+    assert.equal(Object.hasOwn(manifest, 'rawCommandLine'), false);
   } else {
     assert.equal(result.command, shellQuote(hostGh) + ' pr view 24 --json title');
     // Run only our inert local fixtures with a synthetic credential and scrubbed

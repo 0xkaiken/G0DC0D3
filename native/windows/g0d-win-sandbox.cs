@@ -136,6 +136,25 @@ namespace G0DWinSandbox
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
 
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool OpenProcessToken(IntPtr process, uint desiredAccess, out IntPtr token);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetTokenInformation(IntPtr token, int informationClass,
+            out int information, int informationLength, out int returnLength);
+
+        private static bool IsAppContainerProcess(IntPtr process)
+        {
+            IntPtr token;
+            if (!OpenProcessToken(process, 0x0008 /* TOKEN_QUERY */, out token)) return false;
+            try
+            {
+                int flag, returned;
+                return GetTokenInformation(token, 29 /* TokenIsAppContainer */, out flag, sizeof(int), out returned) && flag != 0;
+            }
+            finally { CloseHandle(token); }
+        }
+
         // --- Power / Keep-Awake & Process Watch ---
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint SetThreadExecutionState(uint esFlags);
@@ -235,6 +254,8 @@ namespace G0DWinSandbox
 
         private const int PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002;
         private const int PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009;
+        private const int PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY = 0x0002000F;
+        private const int PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT = 1;
         private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
         private const uint CREATE_NO_WINDOW = 0x08000000;
         private const uint CREATE_SUSPENDED = 0x00000004;
@@ -260,7 +281,7 @@ namespace G0DWinSandbox
         private const uint FILE_SHARE_WRITE = 2;
         private const uint OPEN_EXISTING = 3;
 
-        private static readonly SecurityIdentifier AllAppPackagesSid = new SecurityIdentifier("S-1-15-2-1");
+        private static readonly SecurityIdentifier AllRestrictedAppPackagesSid = new SecurityIdentifier("S-1-15-2-2");
         private static readonly Regex ValidAccountRe = new Regex(
             @"^[0-9a-f]{64}\.[a-z0-9_-]{1,64}$",
             RegexOptions.Compiled);
@@ -326,7 +347,7 @@ namespace G0DWinSandbox
         }
 
         // --- Mode 1: Check whether a file/dir already grants ALL APPLICATION PACKAGES (S-1-15-2-1) RX ---
-        private static bool HasAllAppPackagesRx(string targetPath)
+        private static bool HasRestrictedAppPackagesRx(string targetPath)
         {
             if (string.IsNullOrEmpty(targetPath)) return false;
             if (!File.Exists(targetPath) && !Directory.Exists(targetPath)) return false;
@@ -341,7 +362,7 @@ namespace G0DWinSandbox
                 foreach (FileSystemAccessRule rule in rules)
                 {
                     var sid = rule.IdentityReference as SecurityIdentifier;
-                    if (sid == null || sid != AllAppPackagesSid) continue;
+                    if (sid == null || sid != AllRestrictedAppPackagesSid) continue;
                     bool coversRx = (rule.FileSystemRights & FileSystemRights.ReadAndExecute) == FileSystemRights.ReadAndExecute
                         || (rule.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl;
                     if (rule.AccessControlType == AccessControlType.Deny) hasDeny = true;
@@ -362,7 +383,7 @@ namespace G0DWinSandbox
                 Console.WriteLine("MISSING");
                 return 1;
             }
-            if (HasAllAppPackagesRx(targetPath))
+            if (HasRestrictedAppPackagesRx(targetPath))
             {
                 Console.WriteLine("OK");
                 return 0;
@@ -517,7 +538,11 @@ namespace G0DWinSandbox
                 ? (FileSystemSecurity)Directory.GetAccessControl(path) : File.GetAccessControl(path);
             var me = WindowsIdentity.GetCurrent().User;
             var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-            if (!me.Equals(security.GetOwner(typeof(SecurityIdentifier)))) return false;
+            var owner = security.GetOwner(typeof(SecurityIdentifier));
+            // Elevated Windows sessions can default new object ownership to
+            // Builtin Administrators. DACL grants remain owner-user/SYSTEM only.
+            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            if (!me.Equals(owner) && !(admins.Equals(owner) && new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(admins))) return false;
             bool ownerHasAccess = false;
             foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
             {
@@ -933,6 +958,7 @@ namespace G0DWinSandbox
             var rawCapSids = new List<IntPtr>();
             IntPtr attrList = IntPtr.Zero;
             IntPtr capsPtr = IntPtr.Zero;
+            IntPtr packagePolicyPtr = IntPtr.Zero;
             IntPtr handlesPtr = IntPtr.Zero;
             IntPtr hOutR = IntPtr.Zero, hOutW = IntPtr.Zero;
             IntPtr hErrR = IntPtr.Zero, hErrW = IntPtr.Zero;
@@ -977,13 +1003,13 @@ namespace G0DWinSandbox
                 }
                 foreach (string d in roDirs)
                 {
-                    if (HasAllAppPackagesRx(d)) continue;
+                    // Less-privileged AppContainer does not inherit ALL APPLICATION PACKAGES grants.
                     if (AddAclRule(d, true, acSid, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize))
                         grantedDirs.Add(d);
                 }
                 foreach (string f in roFiles)
                 {
-                    if (HasAllAppPackagesRx(f)) continue;
+                    // Grant the run-specific SID explicitly.
                     if (AddAclRule(f, false, acSid, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize))
                         grantedFiles.Add(f);
                 }
@@ -1070,9 +1096,9 @@ namespace G0DWinSandbox
 
                 // 7. Build PROC_THREAD_ATTRIBUTE_LIST (SECURITY_CAPABILITIES + explicit HANDLE_LIST)
                 IntPtr attrSize = IntPtr.Zero;
-                InitializeProcThreadAttributeList(IntPtr.Zero, 2, 0, ref attrSize);
+                InitializeProcThreadAttributeList(IntPtr.Zero, 3, 0, ref attrSize);
                 attrList = Marshal.AllocHGlobal(attrSize);
-                if (!InitializeProcThreadAttributeList(attrList, 2, 0, ref attrSize))
+                if (!InitializeProcThreadAttributeList(attrList, 3, 0, ref attrSize))
                 {
                     Console.Error.WriteLine("InitializeProcThreadAttributeList failed.");
                     return 126;
@@ -1091,6 +1117,17 @@ namespace G0DWinSandbox
                     capsPtr, (IntPtr)Marshal.SizeOf(typeof(SECURITY_CAPABILITIES)), IntPtr.Zero, IntPtr.Zero))
                 {
                     Console.Error.WriteLine("UpdateProcThreadAttribute(SECURITY_CAPABILITIES) failed.");
+                    return 126;
+                }
+
+                // Opt out of ambient ALL APPLICATION PACKAGES read grants. Only
+                // the sandbox's explicit package SID and restricted OS ACLs apply.
+                packagePolicyPtr = Marshal.AllocHGlobal(sizeof(int));
+                Marshal.WriteInt32(packagePolicyPtr, PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT);
+                if (!UpdateProcThreadAttribute(attrList, 0, (IntPtr)PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+                    packagePolicyPtr, (IntPtr)sizeof(int), IntPtr.Zero, IntPtr.Zero))
+                {
+                    Console.Error.WriteLine("Could not enforce less-privileged AppContainer policy.");
                     return 126;
                 }
 
@@ -1150,6 +1187,18 @@ namespace G0DWinSandbox
                 CloseHandle(hErrW); hErrW = IntPtr.Zero;
                 if (hInR != IntPtr.Zero) { CloseHandle(hInR); hInR = IntPtr.Zero; }
                 if (hNul != IntPtr.Zero) { CloseHandle(hNul); hNul = IntPtr.Zero; }
+
+                // Fail closed before any untrusted code executes if Windows did
+                // not create the requested restricted token.
+                if (!IsAppContainerProcess(pi.hProcess))
+                {
+                    TerminateProcess(pi.hProcess, 126);
+                    WaitForSingleObject(pi.hProcess, 5000);
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                    Console.Error.WriteLine("Child token is not a verified Windows AppContainer token.");
+                    return 126;
+                }
 
                 // Bind to JobObject BEFORE resuming the child's main thread.
                 if (!AssignProcessToJobObject(hJob, pi.hProcess))
@@ -1291,6 +1340,7 @@ namespace G0DWinSandbox
                 if (cancelEvent != null) { try { cancelEvent.Dispose(); } catch { } }
                 if (attrList != IntPtr.Zero) { DeleteProcThreadAttributeList(attrList); Marshal.FreeHGlobal(attrList); }
                 if (capsPtr != IntPtr.Zero) Marshal.FreeHGlobal(capsPtr);
+                if (packagePolicyPtr != IntPtr.Zero) Marshal.FreeHGlobal(packagePolicyPtr);
                 if (handlesPtr != IntPtr.Zero) Marshal.FreeHGlobal(handlesPtr);
                 if (capArrayPtr != IntPtr.Zero) Marshal.FreeHGlobal(capArrayPtr);
                 foreach (IntPtr p in rawCapSids) { if (p != IntPtr.Zero) LocalFree(p); }

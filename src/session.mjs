@@ -28,7 +28,9 @@ export function createSession(enabled = true) {
     accessUrl(base) { return enabled ? `${base}/#session=${token}` : base; },
     async publishToken(port) {
       if (!enabled) return;
-      const directory = path.join(os.tmpdir(), `g0dc0d3-sessions-${process.getuid?.() ?? 'user'}`);
+      // Keep the Windows private-token directory separate from legacy loose ACLs.
+      const directory = path.join(os.tmpdir(), process.platform === 'win32'
+        ? 'g0dc0d3-sessions-private-v2' : `g0dc0d3-sessions-${process.getuid?.() ?? 'user'}`);
       if (process.platform === 'win32') await checkWindowsPrivatePath(directory, { directory: true });
       else await fs.mkdir(directory, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
       const stat = await fs.lstat(directory);
