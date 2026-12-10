@@ -166,6 +166,7 @@ test('Chromium: clickable single/multi choices, custom input, refresh, keyboard,
     await act({ action: 'type', selector: `${db} .question-other-input`, text: 'DuckDB', clear: true });
     assert.equal(await evaluate(`document.querySelectorAll('${db} input:checked').length`), 0);
     await act({ action: 'click', selector: `${db} input[type=radio]` });
+    await until(() => evaluate(`Boolean(document.querySelector('${db} input:checked'))`));
     assert.equal(await evaluate(`document.querySelector('${db} .question-other-input').value === ''`), true);
     // CDP clicks on styled radio labels may not place native focus on the
     // radio on all Chromium hosts. Focus the current option before testing navigation.

@@ -1001,7 +1001,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         TMPDIR: temporary,
         TMP: temporary,
         TEMP: temporary,
-        NODE_OPTIONS: '--preserve-symlinks-main --preserve-symlinks --test-isolation=none',
+        NODE_OPTIONS: '--preserve-symlinks-main --preserve-symlinks',
         PYTHONUTF8: '1',
         PYTHONIOENCODING: 'utf-8',
         LANG: 'en_US.UTF-8',
@@ -1115,9 +1115,12 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       }
 
       if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
+      const winCommand = authenticatedGh
+        ? command
+        : command.replace(/\bnode(?:\.exe)?\s+--test\b(?!\s+--test-isolation)/g, '$& --test-isolation=none');
       const runManifest = buildWindowsSandboxManifest({
         ...(authenticatedGh ? { exe: authenticatedGh.binary, args: authenticatedGh.args } :
-          { exe: comspec, rawCommandLine: `"${comspec}" /d /s /c "${command}"` }),
+          { exe: comspec, rawCommandLine: `"${comspec}" /d /s /c "${winCommand}"` }),
         cwd: directory,
         workspace: root,
         workspaceReadOnly,
