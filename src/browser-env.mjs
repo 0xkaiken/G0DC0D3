@@ -4,8 +4,15 @@ import { promises as fs, constants as fsConstants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
+import { randomBytes } from 'node:crypto';
+import {
+  KEY_MAP, parseKeySpec, SNAPSHOT_SCRIPT, CONTAINMENT_INIT_SCRIPT, TARGET_POINT_SCRIPT,
+  FOCUSED_FIELD_SCRIPT, GROUNDING_SCRIPT, SELECT_SCRIPT, SCROLL_SCRIPT, FOCUS_TARGET_SCRIPT, WAIT_MATCH_SCRIPT,
+} from './browser-interaction.mjs';
 import { DEFAULT_PRIVACY_SETTINGS, checkTargetScope } from './privacy.mjs';
-import { isPrivateIp } from './web-fetch.mjs';
+import { isPrivateIp } from './network-addresses.mjs';
+import { createExecutionProxy } from './execution-network.mjs';
+import { discoverBrowserPageTarget } from './browser-startup.mjs';
 import { killProcessTree, killProcessTreeSync } from './win-native.mjs';
 
 const fault = (code, message) => Object.assign(new Error(message), { code });
@@ -110,6 +117,7 @@ export function buildChromiumLaunchArgs({
   isHeadlessShell = false,
   viewport = { width: 1280, height: 800 },
   profileDir,
+  proxyPort = null,
   platform = process.platform,
 } = {}) {
   const w = Math.max(320, Math.min(2560, Number(viewport?.width) || 1280));
@@ -127,6 +135,9 @@ export function buildChromiumLaunchArgs({
     '--disable-sync',
     '--disable-notifications',
     '--disable-background-networking',
+    '--disable-quic',
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    ...(proxyPort ? [`--proxy-server=http://127.0.0.1:${proxyPort}`, '--proxy-bypass-list=<-loopback>'] : []),
     '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding',
@@ -327,215 +338,6 @@ export async function assertBrowserUrlDnsAllowed(rawUrl, outboundOpts = {}) {
   return safeUrl;
 }
 
-const KEY_MAP = {
-  Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' },
-  Tab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 },
-  Escape: { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 },
-  Backspace: { key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 },
-  Delete: { key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 },
-  Space: { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' },
-  ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 },
-  ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 },
-  ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 },
-  ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 },
-  Home: { key: 'Home', code: 'Home', windowsVirtualKeyCode: 36 },
-  End: { key: 'End', code: 'End', windowsVirtualKeyCode: 35 },
-  PageUp: { key: 'PageUp', code: 'PageUp', windowsVirtualKeyCode: 33 },
-  PageDown: { key: 'PageDown', code: 'PageDown', windowsVirtualKeyCode: 34 },
-};
-
-function parseKeySpec(rawKey) {
-  const parts = String(rawKey || '').split('+').map(s => s.trim()).filter(Boolean);
-  let modifiers = 0;
-  let main = parts.pop() || '';
-  for (const mod of parts) {
-    const m = mod.toLowerCase();
-    if (m === 'alt' || m === 'option') modifiers |= 1;
-    else if (m === 'control' || m === 'ctrl') modifiers |= 2;
-    else if (m === 'meta' || m === 'cmd' || m === 'command') modifiers |= 4;
-    else if (m === 'shift') modifiers |= 8;
-  }
-  const base = Object.hasOwn(KEY_MAP, main) ? KEY_MAP[main] : {
-    key: main,
-    ...(main.length === 1 ? { text: modifiers ? undefined : main, windowsVirtualKeyCode: main.toUpperCase().charCodeAt(0) } : {}),
-  };
-  return { ...base, ...(modifiers ? { modifiers } : {}) };
-}
-
-const DEEP_QUERY_HELPERS = `
-  function collectRoots(root, out) {
-    out.push(root);
-    const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
-    for (const n of all) {
-      if (n.shadowRoot) collectRoots(n.shadowRoot, out);
-    }
-    return out;
-  }
-  function queryAllDeep(selector, root = document) {
-    const roots = collectRoots(root, []);
-    const seen = new Set();
-    const hits = [];
-    for (const r of roots) {
-      let list = [];
-      try { list = r.querySelectorAll(selector); } catch {}
-      for (const el of list) {
-        if (!seen.has(el)) { seen.add(el); hits.push(el); }
-      }
-    }
-    return hits;
-  }
-  function queryOneDeep(selector, root = document) {
-    const roots = collectRoots(root, []);
-    for (const r of roots) {
-      try {
-        const hit = r.querySelector(selector);
-        if (hit) return hit;
-      } catch {}
-    }
-    return null;
-  }
-  function deepActiveElement() {
-    let active = document.activeElement;
-    while (active && active.shadowRoot && active.shadowRoot.activeElement) {
-      active = active.shadowRoot.activeElement;
-    }
-    return active;
-  }
-`;
-
-const SNAPSHOT_SCRIPT = `(maxChars => {
-  ${DEEP_QUERY_HELPERS}
-  for (const el of queryAllDeep('[data-g0d-ref]')) el.removeAttribute('data-g0d-ref');
-  const sel = 'a[href], button, input, textarea, select, canvas, [role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="radio"], [role="tab"], [role="combobox"], [role="menuitem"], [contenteditable="true"], summary, [onclick]';
-  const nodes = queryAllDeep(sel);
-  const vh = window.innerHeight || 800;
-  const vw = window.innerWidth || 1280;
-  const activeModal = queryOneDeep('dialog[open], [role="dialog"]:not([hidden]), [aria-modal="true"]:not([hidden])');
-  const candidates = [];
-  for (const el of nodes) {
-    const style = window.getComputedStyle(el);
-    if (!style || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue;
-    const r = el.getBoundingClientRect();
-    if (r.width < 2 || r.height < 2) continue;
-    const inModal = activeModal ? (activeModal.contains(el) || (el.getRootNode?.()?.host && activeModal.contains(el.getRootNode().host))) : false;
-    const inViewport = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
-    const priority = inModal ? 0 : inViewport ? 1 : 2;
-    candidates.push({ el, r, priority });
-  }
-  candidates.sort((a, b) => a.priority - b.priority);
-  const elements = [];
-  let idx = 0;
-  for (const { el, r } of candidates) {
-    if (elements.length >= 80) break;
-    const ref = 'e' + (++idx);
-    el.setAttribute('data-g0d-ref', ref);
-    const tag = el.tagName.toLowerCase();
-    const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag);
-    const rawText = String(el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.value || (tag === 'canvas' ? 'canvas ' + Math.round(r.width) + 'x' + Math.round(r.height) : '') || '').replace(/\\s+/g, ' ').trim();
-    const isCheck = tag === 'input' && (el.type === 'checkbox' || el.type === 'radio');
-    const stateFlags = [];
-    if (el.getAttribute('aria-expanded') === 'true') stateFlags.push('expanded');
-    if (el.getAttribute('aria-selected') === 'true') stateFlags.push('selected');
-    if (el.getAttribute('aria-checked') === 'true') stateFlags.push('checked');
-    if (el.getAttribute('aria-invalid') === 'true') stateFlags.push('invalid');
-    const selectOpts = tag === 'select'
-      ? [...el.options].slice(0, 12).map(o => (o.textContent || o.value || '').trim().slice(0, 60)).filter(Boolean)
-      : null;
-    const entry = {
-      ref,
-      tag,
-      role,
-      text: rawText.slice(0, 120),
-      ...(el.type ? { type: String(el.type).slice(0, 32) } : {}),
-      ...(el.name ? { name: String(el.name).slice(0, 64) } : {}),
-      ...(isCheck ? { value: el.checked ? 'checked' : 'unchecked' } : (tag === 'input' || tag === 'textarea' || tag === 'select' ? { value: String(el.value || '').slice(0, 120) } : {})),
-      ...(tag === 'a' && el.href ? { href: String(el.href).slice(0, 240) } : {}),
-      ...(el.disabled ? { disabled: true } : {}),
-      ...(stateFlags.length ? { state: stateFlags.join(',') } : {}),
-      ...(selectOpts?.length ? { options: selectOpts } : {}),
-      rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
-    };
-    elements.push(entry);
-  }
-  function collectDeepText(root) {
-    let out = '';
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
-    let node;
-    while ((node = walker.nextNode())) {
-      if (node.nodeType === 1) {
-        const tag = node.tagName;
-        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') continue;
-        if (node.shadowRoot) out += ' ' + collectDeepText(node.shadowRoot);
-      } else if (node.nodeType === 3) {
-        const p = node.parentElement;
-        if (!p || p.tagName === 'SCRIPT' || p.tagName === 'STYLE' || p.tagName === 'NOSCRIPT') continue;
-        const st = window.getComputedStyle(p);
-        if (st && (st.display === 'none' || st.visibility === 'hidden')) continue;
-        const t = node.nodeValue.trim();
-        if (t) out += (out ? ' ' : '') + t;
-      }
-    }
-    return out;
-  }
-  let bodyText = (document.body?.innerText || document.documentElement?.textContent || '').replace(/[ \\t]+/g, ' ').replace(/\\n{3,}/g, '\\n\\n').trim();
-  const shadowHosts = queryAllDeep('*').filter(el => el.shadowRoot);
-  if (shadowHosts.length) {
-    const shadowText = shadowHosts.map(h => collectDeepText(h.shadowRoot)).filter(Boolean).join('\\n').replace(/[ \\t]+/g, ' ').trim();
-    if (shadowText) bodyText = bodyText ? bodyText + '\\n' + shadowText : shadowText;
-  }
-  const truncated = bodyText.length > maxChars;
-  const maxY = Math.max(0, Math.round((document.documentElement?.scrollHeight || document.body?.scrollHeight || vh) - vh));
-  return {
-    url: location.href,
-    title: document.title || '',
-    viewport: { width: vw, height: vh },
-    scroll: { x: Math.max(0, Math.round(window.scrollX || 0)), y: Math.max(0, Math.round(window.scrollY || 0)), maxY },
-    text: truncated ? bodyText.slice(0, maxChars) + '\\n[…truncated…]' : bodyText,
-    truncated,
-    elements,
-  };
-})`;
-
-const CONTAINMENT_INIT_SCRIPT = `(() => {
-  // Keep links, forms, base targets, and window.open() inside the same contained tab so secondary tabs never bypass CDP Fetch interception.
-  const SAFE_TARGETS = new Set(['', '_self', '_parent', '_top']);
-  const scrubTarget = el => {
-    if (!el || !el.getAttribute) return;
-    const t = String(el.getAttribute('target') || '').trim().toLowerCase();
-    if (t && !SAFE_TARGETS.has(t)) el.removeAttribute('target');
-    const ft = String(el.getAttribute('formtarget') || '').trim().toLowerCase();
-    if (ft && !SAFE_TARGETS.has(ft)) el.removeAttribute('formtarget');
-  };
-  const scrubBaseTargets = () => {
-    try { document.querySelectorAll('base[target]').forEach(scrubTarget); } catch {}
-  };
-  window.open = function(url) {
-    if (typeof url === 'string' && /^https?:|^\\//i.test(url.trim())) {
-      try { location.assign(url); return window; } catch {}
-    }
-    return null;
-  };
-  document.addEventListener('click', ev => {
-    scrubBaseTargets();
-    const el = ev.target && ev.target.closest ? ev.target.closest('a[href], area[href], button[formtarget], input[formtarget]') : null;
-    if (el) scrubTarget(el);
-    if (el && el.form) scrubTarget(el.form);
-  }, true);
-  document.addEventListener('submit', ev => {
-    scrubBaseTargets();
-    if (ev.target) scrubTarget(ev.target);
-    if (ev.submitter) scrubTarget(ev.submitter);
-  }, true);
-  if (typeof HTMLFormElement !== 'undefined' && HTMLFormElement.prototype?.submit) {
-    const origSubmit = HTMLFormElement.prototype.submit;
-    HTMLFormElement.prototype.submit = function() {
-      scrubBaseTargets();
-      scrubTarget(this);
-      return origSubmit.apply(this, arguments);
-    };
-  }
-})();`;
-
 class CdpSession {
   constructor({ taskId, binaryPath, viewport = { width: 1280, height: 800 }, headless = true, profileDir = null, onEvent = null, onUnexpectedExit = null, getOutboundOptions = null }) {
     this.taskId = taskId;
@@ -552,6 +354,8 @@ class CdpSession {
     this.getOutboundOptions = typeof getOutboundOptions === 'function' ? getOutboundOptions : null;
     this.ws = null;
     this.nextId = 1;
+    this.refNamespace = randomBytes(6).toString('base64url');
+    this.snapshotSequence = 0; // Session namespace + sequence prevents ref reuse after navigation.
     this.pending = new Map();
     this.consoleLogs = [];
     this.latestScreenshot = null; // Buffer (PNG)
@@ -568,12 +372,14 @@ class CdpSession {
     this.disconnected = false;
     this.closed = false;
     this.cleanupPromise = null;
-    this.activeOutboundOpts = {};
+    // Startup has no navigation grant yet; background traffic must fail closed.
+    this.activeOutboundOpts = { privacy: { ...DEFAULT_PRIVACY_SETTINGS, scopeDeny: ['*'] } };
     this.lastBlockedNavError = null;
     this.mainFrameId = null;
     this.mainTargetId = null;
     this.topLevelIsLoopback = false;
     this.explicitLoopbackNavPending = false;
+    this.networkProxy = null;
   }
 
   touch() { this.lastUsedAt = Date.now(); }
@@ -595,14 +401,51 @@ class CdpSession {
       if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
       throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
     }
+    // Full Chrome reads the profile preference; headless_shell reads the launch
+    // switch. Set both before navigation, including when reusing a takeover profile.
+    const defaultProfile = path.join(this.profileDir, 'Default');
+    await fs.mkdir(defaultProfile, { recursive: true, mode: 0o700 });
+    const preferencesPath = path.join(defaultProfile, 'Preferences');
+    let preferences = {};
+    try { preferences = JSON.parse(await fs.readFile(preferencesPath, 'utf8')); }
+    catch (err) { if (err.code !== 'ENOENT') throw fault('BROWSER_PROFILE_INVALID', 'Cannot safely configure the contained browser profile.'); }
+    preferences.webrtc = { ...(preferences.webrtc || {}), ip_handling_policy: 'disable_non_proxied_udp', ip_handling_url: [] };
+    const tempPreferences = preferencesPath + '.g0d-tmp';
+    await fs.writeFile(tempPreferences, JSON.stringify(preferences), { mode: 0o600 });
+    await fs.rename(tempPreferences, preferencesPath);
     const isHeadlessShell = /headless[_-]?shell/i.test(path.basename(this.binaryPath || ''));
+    if (this.closed) throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
+    const networkProxy = await createExecutionProxy({}, {
+      getPolicy: () => (this.getOutboundOptions?.() || this.activeOutboundOpts)?.privacy || DEFAULT_PRIVACY_SETTINGS,
+      allowLoopback: true,
+      checkDestination: (url, request) => {
+        const outbound = this.getOutboundOptions?.() || this.activeOutboundOpts;
+        assertBrowserUrlAllowed(url.href, { ...outbound, onOutbound: undefined });
+        if (!isLoopbackHost(url.hostname)) return;
+        const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+        if (port === this.debugPort || port === this.networkProxy?.port || BLOCKED_LOOPBACK_DAEMON_PORTS.has(port)) throw fault('SSRF_BLOCKED', 'Restricted local browser destination.');
+        if (!this.topLevelIsLoopback && !this.explicitLoopbackNavPending) throw fault('SSRF_BLOCKED', 'External pages cannot connect to loopback services.');
+        const origin = request?.headers?.origin;
+        if (typeof origin === 'string') {
+          try { if (!isLoopbackHost(new URL(origin).hostname)) throw new Error('external origin'); }
+          catch { throw fault('SSRF_BLOCKED', 'External frames cannot connect to loopback services.'); }
+        }
+      },
+    });
+    if (this.closed) {
+      await networkProxy.close();
+      throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
+    }
+    this.networkProxy = networkProxy;
     const args = buildChromiumLaunchArgs({
       headless: this.headless,
       isHeadlessShell,
       viewport: this.viewport,
       profileDir: this.profileDir,
+      proxyPort: this.networkProxy.port,
     });
     registerBrowserExitReaper();
+    const launchDeadline = Date.now() + 25000;
     const proc = spawn(this.binaryPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
     this.proc = proc;
     if (proc.pid) {
@@ -638,12 +481,9 @@ class CdpSession {
     this.debugPort = debugPort;
 
     // Discover page target WebSocket on loopback DevTools server
-    const targetsRes = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(5000) });
-    if (this.closed) throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
-    if (!targetsRes.ok) throw fault('BROWSER_LAUNCH_FAILED', `DevTools target list returned HTTP ${targetsRes.status}.`);
-    const targets = await targetsRes.json();
-    const pageTarget = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl) || targets.find(t => t.webSocketDebuggerUrl);
-    if (!pageTarget?.webSocketDebuggerUrl) throw fault('BROWSER_LAUNCH_FAILED', 'No debuggable browser page target found.');
+    const pageTarget = await discoverBrowserPageTarget(debugPort, {
+      deadline: launchDeadline, isClosed: () => this.closed || proc.exitCode !== null || proc.signalCode !== null,
+    });
     this.mainTargetId = pageTarget.id || null;
 
     await new Promise((resolve, reject) => {
@@ -675,7 +515,7 @@ class CdpSession {
     await this.send('Runtime.enable');
     await this.send('Network.enable').catch(() => {});
     await this.send('Log.enable').catch(() => {});
-    await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+    await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }], handleAuthRequests: true });
     await this.send('Target.setDiscoverTargets', { discover: true }).catch(() => {});
     await this.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }).catch(() => {});
     await this.send('Page.addScriptToEvaluateOnNewDocument', { source: CONTAINMENT_INIT_SCRIPT }).catch(() => {});
@@ -763,7 +603,7 @@ class CdpSession {
       } else if (childSessionId) {
         void (async () => {
           try {
-            await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, 3000, childSessionId).catch(() => {});
+            await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }], handleAuthRequests: true }, 3000, childSessionId).catch(() => {});
             await this.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, 3000, childSessionId).catch(() => {});
           } finally {
             await this.send('Runtime.runIfWaitingForDebugger', {}, 3000, childSessionId).catch(() => {});
@@ -776,6 +616,13 @@ class CdpSession {
         this._pushConsole('warn', `Blocked secondary browser tab/popup: ${String(info.url || 'about:blank').slice(0, 160)}`);
         this.send('Target.closeTarget', { targetId: info.targetId }, 3000).catch(() => {});
       }
+    } else if (msg.method === 'Fetch.authRequired') {
+      const challenge = msg.params?.authChallenge;
+      const ownProxy = challenge?.source === 'Proxy' && this.networkProxy
+        && challenge.origin === `http://127.0.0.1:${this.networkProxy.port}`;
+      this.send('Fetch.continueWithAuth', { requestId: msg.params.requestId,
+        authChallengeResponse: ownProxy ? { response: 'ProvideCredentials', username: 'g0d', password: this.networkProxy.token } : { response: 'Default' },
+      }, 3000, msg.sessionId || null).catch(() => {});
     } else if (msg.method === 'Fetch.requestPaused') {
       void this._handleFetchPaused(msg.params, msg.sessionId || null);
     } else if (msg.method === 'Network.responseReceived') {
@@ -1000,12 +847,13 @@ class CdpSession {
     };
   }
 
-  async snapshot({ maxChars = 8000 } = {}) {
+  async snapshot({ maxChars = 8000, ref, selector } = {}) {
     const limit = Math.max(500, Math.min(24000, Number(maxChars) || 8000));
+    const snapshotArgs = JSON.stringify({ maxChars: limit, namespace: this.refNamespace, sequence: ++this.snapshotSequence, ref, selector });
     let evaluated;
     try {
       evaluated = await this.send('Runtime.evaluate', {
-        expression: `(${SNAPSHOT_SCRIPT})(${limit})`,
+        expression: `(${SNAPSHOT_SCRIPT})(${snapshotArgs})`,
         returnByValue: true,
       }, 10000);
     } catch (err) {
@@ -1013,7 +861,7 @@ class CdpSession {
       await this.waitForLoad(6000);
       await this.wait(250);
       evaluated = await this.send('Runtime.evaluate', {
-        expression: `(${SNAPSHOT_SCRIPT})(${limit})`,
+        expression: `(${SNAPSHOT_SCRIPT})(${snapshotArgs})`,
         returnByValue: true,
       }, 10000);
     }
@@ -1021,6 +869,7 @@ class CdpSession {
       throw fault('BROWSER_SNAPSHOT_ERROR', String(evaluated.exceptionDetails.exception?.description || evaluated.exceptionDetails.text || 'Snapshot evaluation failed').slice(0, 600));
     }
     const val = evaluated?.result?.value || { url: this.lastUrl, title: this.lastTitle, viewport: this.viewport, text: '', truncated: false, elements: [] };
+    if (val.error) throw fault(val.error, val.message || 'Snapshot scope is unavailable.');
     this.lastUrl = val.url || this.lastUrl;
     this.lastTitle = val.title || this.lastTitle;
     return {
@@ -1029,30 +878,23 @@ class CdpSession {
     };
   }
 
-  async resolveTargetPoint({ ref, selector, x, y, focus = false }) {
+  async resolveTargetPoint({ ref, selector, x, y, focus = false, allowDisabled = false }) {
     if (Number.isFinite(x) && Number.isFinite(y)) return { x: Number(x), y: Number(y) };
-    const css = ref ? `[data-g0d-ref="${String(ref).replace(/"/g, '')}"]` : selector;
-    if (!css) throw fault('BROWSER_TARGET_REQUIRED', 'Provide ref (e.g. "e3"), selector, or x/y coordinates.');
-    const expr = `(() => {
-      ${DEEP_QUERY_HELPERS}
-      const el = queryOneDeep(${JSON.stringify(css)});
-      if (!el) return null;
-      if (el.disabled) return { disabled: true };
-      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-      if (${Boolean(focus)} && typeof el.focus === 'function') { try { el.focus(); } catch {} }
-      const r = el.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, tag: el.tagName.toLowerCase() };
-    })()`;
-    const res = await this.send('Runtime.evaluate', { expression: expr, returnByValue: true }, 5000);
+    if (!ref && !selector) throw fault('BROWSER_TARGET_REQUIRED', 'Provide a snapshot ref, selector, or x/y coordinates.');
+    const res = await this.send('Runtime.evaluate', {
+      expression: `(${TARGET_POINT_SCRIPT})(${JSON.stringify({ ref, selector, editable: focus, allowDisabled })})`,
+      awaitPromise: true, returnByValue: true,
+    }, 4000);
     const pt = res?.result?.value;
-    if (pt?.disabled) throw fault('BROWSER_ELEMENT_DISABLED', `Element is disabled: ${ref || selector}`);
-    if (!pt || pt.w < 1 || pt.h < 1) throw fault('BROWSER_ELEMENT_NOT_FOUND', `Element not found or not visible: ${ref || selector}`);
+    if (pt?.error) throw fault(pt.error, pt.message);
+    if (!pt) throw fault('BROWSER_ELEMENT_NOT_FOUND', 'Target unavailable; take a new snapshot.');
     return pt;
   }
 
-  async open({ url, viewport, waitMs = 350 }, outboundOpts) {
+  async open({ url, viewport, waitMs = 350 }, outboundOpts, { assertActive = () => {} } = {}) {
     this.touch();
     const safeUrl = await assertBrowserUrlDnsAllowed(url, outboundOpts);
+    assertActive();
     if (viewport && Number.isInteger(viewport.width) && Number.isInteger(viewport.height)) {
       this.viewport = {
         width: Math.max(320, Math.min(2560, viewport.width)),
@@ -1084,6 +926,7 @@ class CdpSession {
     };
     let nav;
     try {
+      assertActive();
       nav = await this.send('Page.navigate', { url: safeUrl }, 20000);
     } catch (err) {
       this.explicitLoopbackNavPending = false;
@@ -1104,6 +947,7 @@ class CdpSession {
     }
     await this.waitForLoad(15000);
     await this.wait(Math.max(0, Math.min(8000, Number(waitMs) || 0)));
+    assertActive();
     if (this.lastBlockedNavError) {
       const blocked = this.lastBlockedNavError;
       this.lastBlockedNavError = null;
@@ -1111,36 +955,58 @@ class CdpSession {
       this.explicitLoopbackNavPending = false;
       throw blocked;
     }
-    const snap = await this.snapshot();
-    // Guard against HTTP 302 redirects landing on private LAN, cloud metadata, or external origins in Local-Only mode.
-    if (snap.url && snap.url !== 'about:blank') {
-      try {
-        await assertBrowserUrlDnsAllowed(snap.url, outboundOpts);
-        this.topLevelIsLoopback = isLoopbackHost(new URL(snap.url).hostname);
-      } catch (err) {
-        this.topLevelIsLoopback = false;
-        this.explicitLoopbackNavPending = false;
-        await this.send('Page.navigate', { url: 'about:blank' }, 5000).catch(() => {});
-        throw err;
-      }
-    } else {
-      this.topLevelIsLoopback = false;
-      this.explicitLoopbackNavPending = false;
-    }
-    this.explicitLoopbackNavPending = false;
-    const shot = await this.captureScreenshot();
+    const snap = await this.observeAfterAction(outboundOpts, assertActive);
     this.lastAction = { action: 'navigate', label: snap.title || snap.url, x: null, y: null, url: snap.url, title: snap.title, time: Date.now() };
     this._emit({ type: 'browser.activity', active: true, ...this.lastAction });
-    return { ok: true, ...snap, screenshotUrl: shot.screenshotUrl, screenshotBytes: shot.bytes };
+    return { ok: true, ...snap };
   }
 
-  async act(args, outboundOpts) {
+  async observeAfterAction(outboundOpts, assertActive) {
+    try {
+      const snap = await this.snapshot();
+      // Preserve the post-navigation policy check independently of screenshot success.
+      if (snap.url && snap.url !== 'about:blank') {
+        try {
+          await assertBrowserUrlDnsAllowed(snap.url, outboundOpts);
+          this.topLevelIsLoopback = isLoopbackHost(new URL(snap.url).hostname);
+        } catch (err) {
+          this.topLevelIsLoopback = false;
+          await this.send('Page.navigate', { url: 'about:blank' }, 5000).catch(() => {});
+          throw err;
+        }
+      } else this.topLevelIsLoopback = false;
+      this.explicitLoopbackNavPending = false;
+      assertActive();
+      let image;
+      try {
+        const shot = await this.captureScreenshot();
+        if (!shot.bytes) throw fault('BROWSER_EMPTY_SCREENSHOT', 'Browser returned an empty screenshot.');
+        image = { screenshotUrl: shot.screenshotUrl, screenshotBytes: shot.bytes };
+      } catch (err) {
+        assertActive();
+        if (this.closed || this.disconnected) throw err;
+        image = { screenshotBytes: 0, observationWarning: {
+          code: err.code || 'BROWSER_SCREENSHOT_ERROR',
+          message: 'Page state was read, but the screenshot failed. Request browser.screenshot to refresh the image; do not repeat the action just to obtain an image.',
+        } };
+      }
+      return { ...snap, actionDispatched: true, ...image };
+    } catch (err) {
+      // A lost observation is not evidence that the input had no effect.
+      err.actionDispatched = true;
+      err.message = `The action was dispatched; inspect current state before retrying. ${err.message}`;
+      throw err;
+    } finally { this.explicitLoopbackNavPending = false; }
+  }
+
+  async act(args, outboundOpts, { assertActive = () => {} } = {}) {
+    assertActive();
     this.touch();
     this.activeOutboundOpts = outboundOpts || {};
     this.lastBlockedNavError = null;
     const action = String(args.action || '').toLowerCase();
     let actPt = null;
-    let actLabel = args.ref || args.selector || args.key || (typeof args.text === 'string' ? args.text.slice(0, 40) : '') || action;
+    let actLabel = args.ref || args.selector || args.key || action;
     if (action === 'back') {
       await this.send('Runtime.evaluate', { expression: 'history.back()' });
       await this.waitForLoad(4000);
@@ -1155,7 +1021,7 @@ class CdpSession {
       await this.wait(args.waitMs ?? 300);
     } else if (action === 'wait') {
       const budgetMs = Math.max(100, Math.min(8000, Number(args.waitMs ?? 3000)));
-      const css = args.ref ? `[data-g0d-ref="${String(args.ref).replace(/"/g, '')}"]` : (args.selector || '');
+      const css = args.ref || args.selector || '';
       const wantText = typeof args.text === 'string' && args.text.trim() ? args.text.trim() : '';
       if (!css && !wantText) {
         await this.wait(budgetMs);
@@ -1165,32 +1031,7 @@ class CdpSession {
         while (Date.now() <= deadline && !this.closed && !this.disconnected) {
           try {
             const probe = await this.send('Runtime.evaluate', {
-              expression: `(() => {
-                ${DEEP_QUERY_HELPERS}
-                const sel = ${JSON.stringify(css)};
-                const txt = ${JSON.stringify(wantText.toLowerCase())};
-                let selOk = !sel;
-                if (sel) {
-                  const el = queryOneDeep(sel);
-                  if (el) {
-                    const st = window.getComputedStyle(el);
-                    const r = el.getBoundingClientRect();
-                    selOk = Boolean(st && st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0 && r.width >= 1 && r.height >= 1);
-                  }
-                }
-                let txtOk = !txt;
-                if (txt) {
-                  let allText = (document.body?.innerText || '').toLowerCase();
-                  if (!allText.includes(txt)) {
-                    for (const h of queryAllDeep('*')) {
-                      if (h.shadowRoot && String(h.shadowRoot.textContent || '').toLowerCase().includes(txt)) { txtOk = true; break; }
-                    }
-                  } else {
-                    txtOk = true;
-                  }
-                }
-                return selOk && txtOk;
-              })()`,
+              expression: `(${WAIT_MATCH_SCRIPT})(${JSON.stringify({ ref: args.ref, selector: args.selector, text: wantText })})`,
               returnByValue: true,
             }, 3000);
             if (probe?.result?.value === true) { matched = true; break; }
@@ -1209,17 +1050,23 @@ class CdpSession {
     } else if (action === 'scroll') {
       const dx = Number(args.deltaX) || 0;
       const dy = args.deltaY === undefined ? 500 : (Number(args.deltaY) || 0);
-      await this.send('Runtime.evaluate', { expression: `window.scrollBy(${dx}, ${dy})` });
+      const scrolled = await this.send('Runtime.evaluate', {
+        expression: `(${SCROLL_SCRIPT})(${JSON.stringify({ ref: args.ref, selector: args.selector, dx, dy })})`, returnByValue: true,
+      });
+      if (scrolled?.result?.value?.error) throw fault(scrolled.result.value.error, scrolled.result.value.message);
       await this.wait(args.waitMs ?? 200);
     } else if (action === 'hover' || action === 'click' || action === 'double_click') {
-      const pt = await this.resolveTargetPoint(args);
+      const pt = await this.resolveTargetPoint({ ...args, allowDisabled: action === 'hover' });
+      assertActive();
       actPt = { x: Math.round(pt.x), y: Math.round(pt.y) };
       this.lastAction = { action, label: actLabel, x: actPt.x, y: actPt.y, url: this.lastUrl, title: this.lastTitle, time: Date.now() };
       this._emit({ type: 'browser.activity', active: true, ...this.lastAction });
       await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
+      assertActive();
       if (action === 'click' || action === 'double_click') {
         const clicks = action === 'double_click' ? 2 : 1;
         for (let c = 1; c <= clicks; c++) {
+          assertActive();
           await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', clickCount: c });
           await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: 'left', clickCount: c });
         }
@@ -1228,36 +1075,26 @@ class CdpSession {
     } else if (action === 'type') {
       if (args.ref || args.selector || (Number.isFinite(args.x) && Number.isFinite(args.y))) {
         const pt = await this.resolveTargetPoint({ ...args, focus: true });
+        assertActive();
         actPt = { x: Math.round(pt.x), y: Math.round(pt.y) };
-        this.lastAction = { action: 'type', label: typeof args.text === 'string' ? args.text.slice(0, 36) : actLabel, x: actPt.x, y: actPt.y, url: this.lastUrl, title: this.lastTitle, time: Date.now() };
+        this.lastAction = { action: 'type', label: actLabel, x: actPt.x, y: actPt.y, url: this.lastUrl, title: this.lastTitle, time: Date.now() };
         this._emit({ type: 'browser.activity', active: true, ...this.lastAction });
         await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
+        assertActive();
         await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
         await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
       }
-      if (args.clear) {
-        await this.send('Runtime.evaluate', {
-          expression: `(() => {
-            ${DEEP_QUERY_HELPERS}
-            const el = deepActiveElement();
-            if (!el) return;
-            if ('value' in el) {
-              const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-              const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-              if (setter) setter.call(el, '');
-              else el.value = '';
-              el.dispatchEvent(new Event('input', { bubbles: true }));
-              el.dispatchEvent(new Event('change', { bubbles: true }));
-            } else if (el.isContentEditable) {
-              el.textContent = '';
-              el.dispatchEvent(new Event('input', { bubbles: true }));
-            }
-          })()`,
-        });
-      }
+      assertActive();
+      const focused = await this.send('Runtime.evaluate', {
+        expression: `(${FOCUSED_FIELD_SCRIPT})(${JSON.stringify({ ref: args.ref, selector: args.selector, clear: args.clear })})`,
+        returnByValue: true,
+      });
+      if (focused?.result?.value !== true) throw fault('BROWSER_ELEMENT_NOT_EDITABLE', 'The intended editable field is not focused; take a new snapshot.');
+      assertActive();
       if (typeof args.text === 'string' && args.text.length) {
         await this.send('Input.insertText', { text: args.text });
       }
+      assertActive();
       if (args.submit) {
         const k = KEY_MAP.Enter;
         await this.send('Input.dispatchKeyEvent', { type: 'keyDown', ...k });
@@ -1265,32 +1102,29 @@ class CdpSession {
       }
       await this.wait(args.waitMs ?? 250);
     } else if (action === 'press') {
+      if (args.ref || args.selector) {
+        await this.resolveTargetPoint(args);
+        assertActive();
+        const focused = await this.send('Runtime.evaluate', {
+          expression: `(${FOCUS_TARGET_SCRIPT})(${JSON.stringify({ ref: args.ref, selector: args.selector })})`, returnByValue: true,
+        });
+        if (focused?.result?.value !== true) throw fault('BROWSER_ELEMENT_NOT_FOCUSABLE', 'Target did not receive keyboard focus; take a new snapshot.');
+      }
+      assertActive();
       const spec = parseKeySpec(args.key);
       await this.send('Input.dispatchKeyEvent', { type: 'keyDown', ...spec });
       await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...spec });
       await this.wait(args.waitMs ?? 200);
     } else if (action === 'select') {
-      const css = args.ref ? `[data-g0d-ref="${String(args.ref).replace(/"/g, '')}"]` : args.selector;
+      const css = args.ref || args.selector;
       if (!css) throw fault('BROWSER_TARGET_REQUIRED', 'Provide ref or selector for select action.');
+      await this.resolveTargetPoint(args);
+      assertActive();
       const res = await this.send('Runtime.evaluate', {
-        expression: `(() => {
-          ${DEEP_QUERY_HELPERS}
-          const el = queryOneDeep(${JSON.stringify(css)});
-          if (!el || el.tagName !== 'SELECT') return { ok: false, reason: 'not_found' };
-          const want = ${JSON.stringify(String(args.text ?? ''))};
-          const opts = [...el.options];
-          const match = opts.find(o => o.value === want) || opts.find(o => o.textContent.trim().toLowerCase() === want.trim().toLowerCase());
-          if (!match) return { ok: false, reason: 'option_missing', options: opts.slice(0, 12).map(o => o.textContent.trim() + ' (' + o.value + ')') };
-          const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
-          if (setter) setter.call(el, match.value);
-          else el.value = match.value;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          return { ok: true };
-        })()`,
-        returnByValue: true,
+        expression: `(${SELECT_SCRIPT})(${JSON.stringify({ ref: args.ref, selector: args.selector, text: args.text })})`, returnByValue: true,
       });
       const selOut = res?.result?.value;
+      if (selOut?.error) throw fault(selOut.error, selOut.message);
       if (!selOut?.ok) {
         if (selOut?.reason === 'option_missing') {
           throw fault('BROWSER_OPTION_NOT_FOUND', `Option "${args.text}" not found on ${args.ref || args.selector}. Available: ${(selOut.options || []).join(', ')}`);
@@ -1302,6 +1136,7 @@ class CdpSession {
       throw fault('INVALID_TOOL', `Unsupported browser action: ${action}`);
     }
 
+    assertActive();
     // Re-check current URL after click/navigation against privacy policy
     if (this.lastBlockedNavError) {
       const blocked = this.lastBlockedNavError;
@@ -1311,26 +1146,10 @@ class CdpSession {
       await this.send('Page.navigate', { url: 'about:blank' }, 5000).catch(() => {});
       throw blocked;
     }
-    const snap = await this.snapshot();
-    if (snap.url && snap.url !== 'about:blank') {
-      try {
-        await assertBrowserUrlDnsAllowed(snap.url, outboundOpts);
-        this.topLevelIsLoopback = isLoopbackHost(new URL(snap.url).hostname);
-      } catch (err) {
-        this.topLevelIsLoopback = false;
-        this.explicitLoopbackNavPending = false;
-        await this.send('Page.navigate', { url: 'about:blank' }, 5000).catch(() => {});
-        throw err;
-      }
-    } else {
-      this.topLevelIsLoopback = false;
-      this.explicitLoopbackNavPending = false;
-    }
-    this.explicitLoopbackNavPending = false;
-    const shot = await this.captureScreenshot();
+    const snap = await this.observeAfterAction(outboundOpts, assertActive);
     this.lastAction = { action, label: actLabel, x: actPt?.x ?? null, y: actPt?.y ?? null, url: snap.url, title: snap.title, time: Date.now() };
     this._emit({ type: 'browser.activity', active: true, ...this.lastAction });
-    return { ok: true, action, ...snap, screenshotUrl: shot.screenshotUrl, screenshotBytes: shot.bytes };
+    return { ok: true, action, ...snap };
   }
 
   async evaluate({ expression }, outboundOpts = null) {
@@ -1384,6 +1203,8 @@ class CdpSession {
     }
     this.pending.clear();
     this.cleanupPromise = (async () => {
+      await this.networkProxy?.close().catch(() => {});
+      this.networkProxy = null;
       await Promise.race([stopP, new Promise(r => setTimeout(r, 800))]);
       try { this.ws?.close(); } catch {}
       this.ws = null;
@@ -1602,7 +1423,13 @@ export class BrowserPool {
     };
   }
 
+  _assertAgentTurn(taskId, signal) {
+    if (signal?.aborted) throw fault('BROWSER_CANCELLED', 'Browser operation cancelled.');
+    if (this.takeoverGates.get(taskId)?.active) throw fault('BROWSER_HUMAN_TAKEOVER', 'Owner took control before this action ran. Retry after Human Takeover ends.');
+  }
+
   async _waitIfTakeover(taskId, signal = null) {
+    if (signal?.aborted) throw fault('BROWSER_CANCELLED', 'Browser operation cancelled.');
     const gate = this.takeoverGates.get(taskId);
     if (!gate?.active || !gate.promise) return;
     if (signal?.aborted) throw fault('BROWSER_CANCELLED', 'Browser operation cancelled while paused for Human Takeover.');
@@ -1703,24 +1530,8 @@ export class BrowserPool {
     const session = this.sessions.get(taskId);
     if (!this._isLive(session)) return { ok: true, active: false, elements: [], viewport: { width: 1280, height: 800 } };
     session.touch();
-    const expr = `(() => {
-      const sel = 'a[href],button,input,select,textarea,[role="button"],[role="link"],[tabindex]:not([tabindex="-1"])';
-      const nodes = [...document.querySelectorAll(sel)];
-      const out = [];
-      for (const el of nodes) {
-        if (out.length >= 40) break;
-        const r = el.getBoundingClientRect();
-        if (r.width < 6 || r.height < 6) continue;
-        if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) continue;
-        const cs = getComputedStyle(el);
-        if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0) continue;
-        const label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.name || el.id || el.tagName).replace(/\\s+/g, ' ').trim().slice(0, 48);
-        out.push({ id: out.length + 1, tag: el.tagName.toLowerCase(), label, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) });
-      }
-      return { elements: out, viewport: { width: window.innerWidth, height: window.innerHeight } };
-    })()`;
     try {
-      const evalRes = await session.send('Runtime.evaluate', { expression: expr, returnByValue: true }, 4000);
+      const evalRes = await session.send('Runtime.evaluate', { expression: GROUNDING_SCRIPT, returnByValue: true }, 4000);
       const val = evalRes?.result?.value || { elements: [], viewport: session.viewport };
       return { ok: true, active: true, elements: Array.isArray(val.elements) ? val.elements : [], viewport: val.viewport || session.viewport };
     } catch {
@@ -2060,14 +1871,17 @@ export class BrowserPool {
     // Validate URL before even launching a browser process!
     assertBrowserUrlAllowed(args?.url, outboundOpts);
     return this._serialize(taskId, async () => {
+      this._assertAgentTurn(taskId, signal);
       const session = await this._launchSession(taskId, args?.viewport);
-      return await session.open(args, outboundOpts);
+      this._assertAgentTurn(taskId, signal);
+      return await session.open(args, outboundOpts, { assertActive: () => this._assertAgentTurn(taskId, signal) });
     });
   }
 
   async snapshot(taskId, args, { signal = null } = {}) {
     await this._waitIfTakeover(taskId, signal);
     return this._serialize(taskId, async () => {
+      this._assertAgentTurn(taskId, signal);
       const session = this.sessions.get(taskId);
       if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
       session.touch();
@@ -2083,15 +1897,17 @@ export class BrowserPool {
   async act(taskId, args, outboundOpts, { signal = null } = {}) {
     await this._waitIfTakeover(taskId, signal);
     return this._serialize(taskId, async () => {
+      this._assertAgentTurn(taskId, signal);
       const session = this.sessions.get(taskId);
       if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
-      return await session.act(args, outboundOpts);
+      return await session.act(args, outboundOpts, { assertActive: () => this._assertAgentTurn(taskId, signal) });
     });
   }
 
   async screenshot(taskId, args, { signal = null } = {}) {
     await this._waitIfTakeover(taskId, signal);
     return this._serialize(taskId, async () => {
+      this._assertAgentTurn(taskId, signal);
       const session = this.sessions.get(taskId);
       if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
       session.touch();
@@ -2146,6 +1962,7 @@ export class BrowserPool {
   async evaluate(taskId, args, outboundOpts = {}, { signal = null } = {}) {
     await this._waitIfTakeover(taskId, signal);
     return this._serialize(taskId, async () => {
+      this._assertAgentTurn(taskId, signal);
       const session = this.sessions.get(taskId);
       if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
       return await session.evaluate(args, outboundOpts);

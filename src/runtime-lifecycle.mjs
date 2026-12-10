@@ -17,7 +17,7 @@ import { normalizeQuestionAnswers } from './questions.mjs';
 import { gitCheckpoints, gitCommit, gitDiffSummary, gitRewind, hasGit } from './git.mjs';
 import { PERMISSION_PRESETS } from './permissions.mjs';
 import { COMPACTION_KEEP_TAIL_EVENTS, computeCompactionWatermark, distillSemanticSummary, extractDeterministicHighlights, mergeAnchoredSemantic } from './compaction.mjs';
-import { defaultPolicy, normalizeEffort, formatTranscript, buildContext } from './context-builder.mjs';
+import { defaultPolicy, normalizeEffort, formatTranscript } from './context-builder.mjs';
 import { checkProviderPrivacyAllowed } from './privacy.mjs';
 import { active, terminal, reconcileTodosForStatus, fault, taskSnapshot, validateAttachments, messageCharLimit, validateMessage, checkMessageLimit, withFollowups, copyWorkspaceSafely } from './runtime-helpers.mjs';
 
@@ -422,7 +422,7 @@ export class RuntimeLifecycleMixin {
     const provider = this.selectedProvider(task.providerId, task.workspaceKind);
     let beforePct = null;
     try {
-      beforePct = buildContext({ task, provider, history: this.getRecentEvents(id), totalHistoryCount: task.eventSeq, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(task), transparency: task.fixtureId ? null : this.getTransparencyConfig() }).manifest.utilizationPct;
+      beforePct = this._buildDispatchContext(id, { task, snapshot, provider }).manifest.utilizationPct;
     } catch {}
     const ac = new AbortController();
     let abortSet = this._vizAborts.get(id);
@@ -444,7 +444,7 @@ export class RuntimeLifecycleMixin {
     if (!updated || updated.epoch !== task.epoch || updated.eventSeq !== task.eventSeq) return this.getTask(id);
     let afterPct = null;
     try {
-      afterPct = buildContext({ task: updated, provider, history: this.getRecentEvents(id), totalHistoryCount: updated.eventSeq, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(updated), transparency: updated.fixtureId ? null : this.getTransparencyConfig() }).manifest.utilizationPct;
+      afterPct = this._buildDispatchContext(id, { task: updated, snapshot, provider }).manifest.utilizationPct;
     } catch {}
     const summary = updated.workingSummary;
     this.store.appendEvent(id, 'task.compacted', {
@@ -500,9 +500,6 @@ export class RuntimeLifecycleMixin {
       current.epoch += 1;
       return current;
     }, 'task.context_mode', { contextMode: normalized, source: 'owner' });
-    if (normalized === 'clean') {
-      try { this.store.removeChatTurnsFromFts?.(id); } catch {}
-    }
     for (const p of new Set(this.providers.values())) {
       try { p?.dropTaskSession?.(id)?.catch?.(() => {}); } catch {}
     }
@@ -971,7 +968,7 @@ export class RuntimeLifecycleMixin {
     // Reject a contract that cannot fit before persisting or dispatching it (auto-compacting long histories first!).
     const followupProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
     if (!followupProvider) throw fault('PROVIDER_UNAVAILABLE', 'Connect at least one live model in Settings → Models to continue this conversation.');
-    const validateFollowupCtx = cand => buildContext({ task: { ...cand, calls: cand.calls + 1, status: 'running', epoch: cand.epoch + 1, version: task.version + 2, eventSeq: task.eventSeq + 2 }, provider: followupProvider, history: this.getRecentEvents(id, 120), totalHistoryCount: task.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(cand) });
+    const validateFollowupCtx = cand => this._buildDispatchContext(id, { task: { ...cand, status: 'running', epoch: cand.epoch + 1, version: task.version + 2, eventSeq: task.eventSeq + 2 }, snapshot, provider: followupProvider });
     try {
       validateFollowupCtx(proposed);
     } catch (ctxErr) {
@@ -1155,7 +1152,7 @@ export class RuntimeLifecycleMixin {
         const decision = routeUltraPlinian({
           objective: job.prompt,
           candidates: liveFiltered,
-          learning: this.getLearning(),
+          learning: privacy.ephemeralSession ? null : this.getLearning(),
           settings: this.getRouterSettings(),
           privacy,
         });
@@ -1297,6 +1294,7 @@ export class RuntimeLifecycleMixin {
   close() {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
+    this._privacyController.abort();
     this.cron?.stop();
     if (this._overwatchTimer) { clearInterval(this._overwatchTimer); this._overwatchTimer = null; }
     for (const ctrl of [...this._bgSweepControllers]) {

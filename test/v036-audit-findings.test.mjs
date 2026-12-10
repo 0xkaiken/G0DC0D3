@@ -249,7 +249,9 @@ test('Finding #4: catalog prompt preserves task constraints, advisory Overseer p
 
   const msgs = catalogMessages(context, { enableTools: true });
   const sysMsg = msgs[0].content;
-  assert.ok(sysMsg.includes('Advisory Provenance: Overseer Supervisory Guidance'), 'Overseer guidance must carry explicit advisory provenance');
+  assert.ok(!sysMsg.includes('Advisory Provenance: Overseer Supervisory Guidance'), 'Model coaching must not enter the system role');
+  const reference = msgs.filter(m => m.role === 'user').map(m => m.content).join('\n');
+  assert.ok(reference.includes('Advisory Provenance: Overseer Supervisory Guidance'), 'Overseer guidance retains explicit advisory provenance');
   assert.ok(!sysMsg.includes('follow directly on this turn'), 'Overseer guidance must not claim authoritative override');
 
   // 4b. Built-in specialist instructions do not hardcode unavailable tools

@@ -2175,3 +2175,11 @@ body.browser-open.sidebar-collapsed .browser-dock { grid-column: 2; }
 }
 .bl-takeover-btn { display: inline-flex; align-items: center; gap: 6px; }
 .bl-btn-ico { display: inline-block; flex-shrink: 0; vertical-align: -2px; opacity: 0.92; }
+/* Chat-scoped build previews; inactive frames are unloaded. */
+.preview-tabs { display: flex; flex: 0 0 auto; gap: 4px; overflow-x: auto; padding: 6px 8px; border-bottom: 1px solid var(--line-subtle); scrollbar-width: thin; }
+.preview-tab-item { display: flex; flex: 0 0 auto; align-items: center; border: 1px solid var(--line-subtle); border-radius: 7px; max-width: 240px; }
+.preview-tab, .preview-tab-close { border: 0; background: transparent; color: var(--muted); cursor: pointer; min-height: 32px; }
+.preview-tab { padding: 5px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.preview-tab[aria-selected="true"] { color: var(--text); background: var(--panel-raised); border-radius: 6px 0 0 6px; }
+.preview-tab-close { flex: 0 0 28px; width: 28px; padding: 4px; }
+.preview-tab:focus-visible, .preview-tab-close:focus-visible { outline: 2px solid var(--signal); outline-offset: -2px; }

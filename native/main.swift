@@ -477,7 +477,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
                     let data = data,
                     let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                     json["app"] as? String == "g0dc0d3" {
-                let bundleVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.9"
+                let bundleVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.0"
                 let serverVer = json["version"] as? String ?? ""
                 let hasModernApi = json["veniceCatalog"] as? Bool == true && json["authRequired"] as? Bool == true && json["acp"] as? Bool == true
                 if hasModernApi && (serverVer == bundleVer || serverVer.isEmpty) {
@@ -534,7 +534,12 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
 
     private func nodeExecutable() throws -> URL {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let candidates = [environment["G0D_NODE_BINARY"], Bundle.main.resourceURL?.appendingPathComponent("node").path,
+        let bundledNode = Bundle.main.resourceURL?.appendingPathComponent("node").path
+        let hasBundledNode = bundledNode.map { FileManager.default.fileExists(atPath: $0) } ?? false
+        if hasBundledNode && !nativeBundleHasValidSignature() {
+            throw NSError(domain: "G0DC0D3", code: 7, userInfo: [NSLocalizedDescriptionKey: "The app's signed resources could not be verified. Reinstall a trusted release."])
+        }
+        let candidates = hasBundledNode ? [bundledNode!] : [environment["G0D_NODE_BINARY"],
                           "\(home)/.local/bin/node", "/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]
             .compactMap { $0 } + (environment["PATH"] ?? "").split(separator: ":").map { "\($0)/node" }
         var probeEnv = environment
@@ -567,7 +572,12 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         let bundled = Bundle.main.resourceURL?.appendingPathComponent("runtime")
         let adjacent = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
         var runtime: URL
-        if let explicit = environment["G0D_PROJECT_DIR"], !explicit.isEmpty {
+        if let bundled = bundled, FileManager.default.fileExists(atPath: Bundle.main.resourceURL!.appendingPathComponent("node").path) {
+            guard FileManager.default.fileExists(atPath: bundled.appendingPathComponent("src/server.mjs").path), nativeBundleHasValidSignature() else {
+                throw NSError(domain: "G0DC0D3", code: 7, userInfo: [NSLocalizedDescriptionKey: "The bundled runtime could not be verified. Reinstall a trusted release."])
+            }
+            runtime = bundled
+        } else if let explicit = environment["G0D_PROJECT_DIR"], !explicit.isEmpty {
             runtime = URL(fileURLWithPath: explicit)
         } else if let bundled = bundled, FileManager.default.fileExists(atPath: bundled.appendingPathComponent("src/server.mjs").path) {
             runtime = bundled
@@ -650,7 +660,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         runtimeStdinPipe = stdinPipe
         runtimeProcess = process
         loadingTitle.stringValue = "Starting the portable runtime"
-        loadingDetail.stringValue = "Local state: \(data.path)\nEncrypted local vault ready."
+        loadingDetail.stringValue = "Local state: \(data.path)\nProvider credentials use macOS Keychain."
     }
 
     private func waitForRuntime(epoch: Int, remaining: Int) {
@@ -671,7 +681,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             }
             if remaining == 442 {
                 self.loadingTitle.stringValue = "Starting local workspace…"
-                self.loadingDetail.stringValue = "Local state: \(self.environment["G0D_DATA_DIR"] ?? "~/Library/Application Support/G0DC0D3")\nWarming up local runtime and encrypted vault."
+                self.loadingDetail.stringValue = "Local state: \(self.environment["G0D_DATA_DIR"] ?? "~/Library/Application Support/G0DC0D3")\nProvider credentials use macOS Keychain."
             }
             if remaining <= 0 { self.showError("The runtime is taking longer than expected", "Inspect native-runtime.log in the configured data directory, then retry. G0DM0D3 has not created a second server."); return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.waitForRuntime(epoch: epoch, remaining: remaining - 1) }
@@ -1025,7 +1035,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     @objc private func showAbout() {
         showWindow()
         let alert = NSAlert()
-        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.9"
+        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.0"
         alert.messageText = "G0DM0D3 \(ver)"
         alert.informativeText = "Local-first AI workspace & GODCODƎ coding harness\n\nNative AppKit/WKWebView client with self-contained Node.js 22 runtime, zero telemetry, zero npm dependencies, macOS Seatbelt command sandboxing, ACP v1 multi-harness coordination, Conclave, North Star AutoResearch, Brain 2.0, Live Browser 2.0, and HyperTuner.\n\nScripted fault checks and live model results are labeled separately."
         alert.beginSheetModal(for: window)
@@ -1053,6 +1063,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
 }
 
 if CommandLine.arguments.dropFirst().first == "--provider-keychain" {
+    guard providerKeychainCallerIsBackend() else { exit(1) }
     exit(providerKeychain(CommandLine.arguments))
 }
 let app = NSApplication.shared

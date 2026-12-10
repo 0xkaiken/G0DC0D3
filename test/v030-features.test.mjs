@@ -69,7 +69,7 @@ async function mkTempDir(prefix) {
 test('v0.3.0 version centralization, CLI --version, and packaged bench manifest guard', async () => {
   const pkg = JSON.parse(await fs.readFile(path.resolve('package.json'), 'utf8'));
   assert.equal(APP_VERSION, pkg.version);
-  assert.match(APP_VERSION, /^0\.3\.\d+$/);
+  assert.match(APP_VERSION, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
 
   const cliRes = spawnSync(process.execPath, [path.resolve('src/cli.mjs'), '--version'], { encoding: 'utf8' });
   assert.equal(cliRes.status, 0);

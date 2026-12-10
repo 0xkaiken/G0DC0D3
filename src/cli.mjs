@@ -406,7 +406,7 @@ else if (command === 'bench') {
       ? windowsDpapiKeychain(dataDir)
       : undefined;
   const providerSettings = await createProviderSettings(providers, cliKeychain, { dataDir }).catch(() => null);
-  const localProviders = await createLocalProviderManager({ dataDir, providers }).catch(() => null);
+  const localProviders = await createLocalProviderManager({ dataDir, providers, keychain: cliKeychain }).catch(() => null);
   const allSecrets = () => [
     ...environmentSecrets(),
     ...referenceSecrets,

@@ -4,7 +4,8 @@ import { VISUALIZER_CSP } from './visualizer.mjs';
 import http from 'node:http';
 import { createPromptCommands, revisePromptCommand, generateHomeWidget, fetchWidgetData } from './prompt-commands.mjs';
 import { discoverEcosystem, importEcosystem } from './import-ecosystem.mjs';
-import { MCP_CATALOG, loadMcpServers, upsertMcpServer, updateMcpServer, deleteMcpServer, probeMcpServer, redactMcpServerForApi } from './mcp-registry.mjs';
+import { MCP_CATALOG, probeMcpServer, redactMcpServerForApi } from './mcp-registry.mjs';
+import { createMcpRegistry } from './mcp-credentials.mjs';
 import { WorktreeProjects } from './worktree-projects.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs, constants as fsConstants, realpathSync } from 'node:fs';
@@ -69,6 +70,7 @@ const STATIC_FILES = Object.freeze({
   '/app-tasks.js': ['app-tasks.js', 'text/javascript'],
   '/services-hub.js': ['services-hub.js', 'text/javascript'],
   '/timeline.js': ['timeline.js', 'text/javascript'],
+  '/preview-tabs.js': ['preview-tabs.js', 'text/javascript'],
   '/workspace-docks.js': ['workspace-docks.js', 'text/javascript'],
   '/workspace-events.js': ['workspace-events.js', 'text/javascript'],
   '/workspace-actions.js': ['workspace-actions.js', 'text/javascript'],
@@ -230,11 +232,15 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   const referenceSecrets = new Set();
   if (configuredProviders) await loadProviderReferences({dataDir,providers,secrets:referenceSecrets});
   const providerSettings = await createProviderSettings(providers, keychain, { dataDir, ...(fetchProviderCatalog ? { fetchImpl: fetchProviderCatalog } : {}) });
-  const localProviders = await createLocalProviderManager({ dataDir, providers, ...(fetchLocal ? { fetchImpl: fetchLocal } : {}) });
+  const localProviders = await createLocalProviderManager({ dataDir, providers, keychain, ...(fetchLocal ? { fetchImpl: fetchLocal } : {}) });
   const localWhisper = createLocalWhisperService();
-  const allSecrets = () => [...environmentSecrets(), ...referenceSecrets, ...providerSettings.secrets, ...localProviders.secrets()];
+  const mcpRegistry = createMcpRegistry(dataDir, keychain);
+  await mcpRegistry.load();
+  const allSecrets = () => [...environmentSecrets(), ...referenceSecrets, ...providerSettings.secrets, ...localProviders.secrets(), ...mcpRegistry.secrets()];
   const redact = value => redactDiagnostics(value, allSecrets());
-  const cliConnections = await createCliConnections({...cliDiscovery,dataDir,providers});
+  // Test fixtures may opt into explicit fake CLI executables. Never probe the
+  // developer's installed/authenticated CLIs through an ambient test PATH.
+  const cliConnections = await createCliConnections({...(process.env.NODE_ENV === 'test' ? { environment: { PATH: '' } } : {}),...cliDiscovery,dataDir,providers});
   const modelCatalog = await createModelCatalog({dataDir, ...(fetchOpenRouterCatalog ? { fetchImpl: fetchOpenRouterCatalog } : {})});
   const catalog = createVeniceCatalog(providers, fetchCatalog, () => runtime.getPrivacy().settings);
   const runtime = new Runtime({dataDir,providers,evaluator,catalog,startScheduler,schedulerTickMs,overwatchHomeDir,
@@ -286,7 +292,9 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   runtime._onBurnSession = async ({ includeTasks } = {}) => {
     if (includeTasks) benchmark = { status: 'idle', report: null };
     await localEngine.clearSession();
+    await mcpRegistry.clearTransient();
   };
+  runtime.broker.mcpRegistry = mcpRegistry;
   let closing=false, closePromise, sessionReady = !auth;
   const sseClients = new Set();
   const sseQueueLimit = Math.max(16 * 1024, Number(process.env.G0D_SSE_MAX_QUEUED_BYTES || 256 * 1024) || 256 * 1024);
@@ -408,7 +416,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       if (req.method === 'POST' && url.pathname === '/api/ecosystem/import') {
         const body = await readOptionalBody(req);
-        return send(res, 200, await importEcosystem({ dataDir, homeDir: importHomeDir, skillNames: body.skillNames || null, includeMcp: body.includeMcp !== false }));
+        return send(res, 200, await importEcosystem({ dataDir, homeDir: importHomeDir, skillNames: body.skillNames || null, includeMcp: body.includeMcp !== false, mcpRegistry }));
       }
       if (url.pathname === '/api/cli/g0d-status' && req.method === 'GET') {
         const binDirSrc = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin');
@@ -508,19 +516,19 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       if (url.pathname === '/api/mcp/registry' && req.method === 'GET') {
         const [servers, disc] = await Promise.all([
-          loadMcpServers(dataDir),
+          mcpRegistry.load(),
           discoverEcosystem({ homeDir: importHomeDir }).catch(() => ({ mcpServers: [], sources: [] })),
         ]);
         return send(res, 200, { catalog: MCP_CATALOG, servers: Object.values(servers).map(redactMcpServerForApi), discovered: (disc.mcpServers || []).map(redactMcpServerForApi) });
       }
       if (url.pathname === '/api/mcp/servers' && req.method === 'POST') {
         const body = await readBody(req);
-        const server = await upsertMcpServer(dataDir, body);
-        return send(res, 201, { server: redactMcpServerForApi(server), servers: Object.values(await loadMcpServers(dataDir)).map(redactMcpServerForApi) });
+        const server = await mcpRegistry.upsert(body);
+        return send(res, 201, { server: redactMcpServerForApi(server), servers: Object.values(await mcpRegistry.load()).map(redactMcpServerForApi) });
       }
       if (url.pathname === '/api/mcp/discover' && req.method === 'POST') {
-        const imported = await importEcosystem({ dataDir, homeDir: importHomeDir, skillNames: [], includeMcp: true });
-        return send(res, 200, { ...imported, servers: Object.values(await loadMcpServers(dataDir)).map(redactMcpServerForApi) });
+        const imported = await importEcosystem({ dataDir, homeDir: importHomeDir, skillNames: [], includeMcp: true, mcpRegistry });
+        return send(res, 200, { ...imported, servers: Object.values(await mcpRegistry.load()).map(redactMcpServerForApi) });
       }
       const mcpMatch = url.pathname.match(/^\/api\/mcp\/servers\/([^/]+?)(?:\/(probe))?$/);
       if (mcpMatch) {
@@ -529,19 +537,19 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         catch { return send(res, 400, { error: 'Malformed MCP server name.' }); }
         const mcpAction = mcpMatch[2] || '';
         if (mcpAction === 'probe' && req.method === 'POST') {
-          const servers = await loadMcpServers(dataDir);
+          const servers = await mcpRegistry.load();
           const target = servers[mcpName];
           if (!target) return send(res, 404, { error: `MCP server "${mcpName}" not found.` });
-          return send(res, 200, { name: mcpName, ...(await probeMcpServer(target, 4000, { privacy: runtime.outboundOptions().privacy })) });
+          return send(res, 200, { name: mcpName, ...(await probeMcpServer(target, undefined, { privacy: runtime.outboundOptions().privacy })) });
         }
         if (!mcpAction && req.method === 'PATCH') {
           const body = await readBody(req, 4 * 1024 * 1024);
-          const server = await updateMcpServer(dataDir, mcpName, body);
-          return send(res, 200, { server: redactMcpServerForApi(server), servers: Object.values(await loadMcpServers(dataDir)).map(redactMcpServerForApi) });
+          const server = await mcpRegistry.update(mcpName, body);
+          return send(res, 200, { server: redactMcpServerForApi(server), servers: Object.values(await mcpRegistry.load()).map(redactMcpServerForApi) });
         }
         if (!mcpAction && req.method === 'DELETE') {
-          const del = await deleteMcpServer(dataDir, mcpName);
-          return send(res, 200, { ...del, servers: Object.values(await loadMcpServers(dataDir)).map(redactMcpServerForApi) });
+          const del = await mcpRegistry.delete(mcpName);
+          return send(res, 200, { ...del, servers: Object.values(await mcpRegistry.load()).map(redactMcpServerForApi) });
         }
       }
       if(req.method==='GET' && url.pathname==='/api/state') {
@@ -675,9 +683,11 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         return;
       }
       if(req.method==='POST' && url.pathname==='/api/attachments/extract') {
-        const body=await readBody(req, 8 * 1024 * 1024);
+        // 20 MiB decoded PDF plus base64 expansion and the JSON envelope.
+        const body=await readBody(req, 28 * 1024 * 1024);
         if(typeof body.dataBase64!=='string'||!body.dataBase64.trim())throw Object.assign(new Error('Provide base64 file data.'),{status:400,code:'INVALID_ATTACHMENT'});
         const raw=Buffer.from(body.dataBase64,'base64');
+        if(raw.length > 20 * 1024 * 1024) throw Object.assign(new Error('PDF exceeds the 20 MB attachment limit.'),{status:413,code:'ATTACHMENT_TOO_LARGE'});
         const extracted=extractPdfText(raw, 400000);
         return send(res,200,{...extracted,name:String(body.name||'document.pdf').slice(0,120)});
       }
@@ -696,7 +706,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         let routingReceipt = null;
         if (useAutoRouter && typeof body.objective === 'string' && body.objective.trim()) {
           await catalog.list().catch(() => {});
-          const decision = await runtime.previewUltraRoute({ objective: body.objective, attachments: body.attachments, workspaceKind: 'conversation' });
+          const decision = await runtime.previewUltraRoute({ objective: body.objective, attachments: body.attachments, workspaceKind: 'conversation', contextMode: body.contextMode, policy: body.policy });
           if (decision.selectedId) {
             routingReceipt = decision;
             body.ultraplinian = true;

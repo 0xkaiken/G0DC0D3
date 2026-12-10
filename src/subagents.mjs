@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { checkProviderPrivacyAllowed, DEFAULT_PRIVACY_SETTINGS } from './privacy.mjs';
-import { evaluatePermission, HARD_DENY_SHELL_RULES } from './permissions.mjs';
+import { evaluatePermission, isToolUnconditionallyDenied, HARD_DENY_SHELL_RULES } from './permissions.mjs';
 import { runLifecycleHooks } from './hooks.mjs';
 import { judgePermissionRisk, scoreOverseerSuitability } from './overseer.mjs';
 import { buildStarterRoster, runExternalHarnessSubagent } from './conclave-roster.mjs';
@@ -893,7 +893,9 @@ export async function driveSubagentSession(session, {
     for (const t of SUBAGENT_WORKTREE_WRITE_TOOLS) allowedToolsSet.add(t);
     if (parentTask.execution?.enabled) allowedToolsSet.add('process.run');
   }
-  const advertisedTools = TOOLS.filter(t => allowedToolsSet.has(t.name));
+  const effectiveRules = typeof runtime._effectivePermissionRules === 'function'
+    ? runtime._effectivePermissionRules(parentTask) : parentTask.permissionRules;
+  const advertisedTools = TOOLS.filter(t => allowedToolsSet.has(t.name) && !isToolUnconditionallyDenied(effectiveRules, t.name));
 
   let streamTail = '';
   let lastTool = '';

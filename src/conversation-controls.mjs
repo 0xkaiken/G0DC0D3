@@ -131,8 +131,10 @@ export function sanitizeParametersForProviders(providers = [], input = {}) {
 
 // The immutable event ledger keeps every revision. Only the active branch is
 // included in the transcript, model context and subsequent build requests.
+export function isHistoryEventActive(task, seq) {
+  return !(task?.historyExclusions || []).some(([start, end]) => seq >= start && seq <= end);
+}
 export function activeHistory(task, events) {
-  const ranges = task?.historyExclusions || [];
-  return (Array.isArray(events) ? events : []).filter(event => event && !ranges.some(([start, end]) => event.seq >= start && event.seq <= end))
+  return (Array.isArray(events) ? events : []).filter(event => event && isHistoryEventActive(task, event.seq))
     .map(event => event.type === 'conversation.rewound' ? { ...event, data: { messageId: event.data?.messageId, filesRestored: false } } : event);
 }

@@ -16,6 +16,9 @@
     "src/version.mjs",
     "src/win-native.mjs",
     "src/mcp-registry.mjs",
+    "src/mcp-credentials.mjs",
+    "src/file-effects.mjs",
+    "src/file-effects-worker.mjs",
     "src/workflows.mjs",
     "bin/g0d.mjs"
   ]

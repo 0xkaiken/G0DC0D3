@@ -104,10 +104,10 @@ let planModeBusy = false;
 let draftContextMode = 'unified';
 let contextModeBusy = false;
 const EFFORT_META = Object.freeze({
-  fast: { label: 'Fast', icon: '○', desc: 'Instant replies · OAI reasoning low · Gemini thinking low' },
-  medium: { label: 'Medium', icon: '◔', desc: 'Balanced speed & planning · OAI medium · Gemini medium (default)' },
-  high: { label: 'High', icon: '◕', desc: 'Deep reasoning & checklists · OAI high · Gemini high' },
-  max: { label: 'Max', icon: '●', desc: 'Exhaustive reasoning · OAI xhigh · Gemini high + full verification' },
+  fast: { label: 'Fast', icon: '○', desc: 'Prioritize speed and shorter planning' },
+  medium: { label: 'Medium', icon: '◔', desc: 'Balance response speed, reasoning, and planning' },
+  high: { label: 'High', icon: '◕', desc: 'Request deeper reasoning and more verification' },
+  max: { label: 'Max', icon: '●', desc: 'Request the strongest supported reasoning and thorough verification' },
 });
 let draftEffort = (() => {
   try {
@@ -614,20 +614,26 @@ function isProviderPrivacyAllowed(provider) {
 }
 function liveProviders() { return state.providers.filter(provider => provider.kind !== 'scripted' && provider.available !== false && isProviderPrivacyAllowed(provider)); }
 function newConversationProviders() {
-  const live = liveProviders();
+  const projectCopy = pendingProject?.mode === 'copy';
+  const live = liveProviders().filter(p => !projectCopy || (p.capabilities?.tools !== false && p.supportsFunctionCalling !== false));
+  // Copied projects execute configured tool routes. Catalog aliases remain
+  // available to ordinary chats, but cannot be their primary or fallback here.
+  const catalogModels = projectCopy ? [] : veniceCatalog.models;
+  const veniceConnection = projectCopy ? null : state.veniceConnectionId;
   const pol = RecoveryUI.policy(null);
   const godmodeOn = pol.mode !== 'ask' && (pol.maxAttempts || 0) > 0;
   const prioMode = godmodeOn ? 'godmode' : 'regular';
   const prio = window.G0DModelPriority?.get?.(prioMode) || { order: [], pinned: [] };
   const liveIds = new Set(live.map(p => p.id));
-  const customChain = [...new Set([...prio.pinned, ...prio.order])].filter(id => liveIds.has(id) || catalogId(id));
+  const customChain = [...new Set([...prio.pinned, ...prio.order])].filter(id => liveIds.has(id) || (!projectCopy && catalogId(id)));
   const allGroup = Array.isArray(state.modelGroups) ? state.modelGroups.find(g => g.id === 'all-smartest') : null;
   const godmodeDefault = godmodeOn
-    ? (RecoveryUI.findVeniceUncensored?.(live, state.veniceConnectionId, veniceCatalog.models) || RecoveryUI.findOpenRouterGodmode?.(live))
+    ? (RecoveryUI.findVeniceUncensored?.(live, veniceConnection, catalogModels) || RecoveryUI.findOpenRouterGodmode?.(live))
     : null;
-  const gemini4Neon = !godmodeOn ? RecoveryUI.findGemini4Neon(live, state.veniceConnectionId, veniceCatalog.models) : null;
-  const defaultChoice = preferredProvider || customChain[0] || godmodeDefault || gemini4Neon || (allGroup?.providerIds?.length ? allGroup.providerIds[0] : null);
-  const base = RecoveryUI.initialChatRoute(live, defaultChoice, state.veniceConnectionId, preferredVeniceBackup, veniceCatalog.models, { godmodeWaterfall: godmodeOn });
+  const gemini4Neon = !godmodeOn ? RecoveryUI.findGemini4Neon(live, veniceConnection, catalogModels) : null;
+  const preferred = !projectCopy || liveIds.has(preferredProvider) ? preferredProvider : null;
+  const defaultChoice = preferred || customChain[0] || godmodeDefault || gemini4Neon || (allGroup?.providerIds?.find(id => !projectCopy || liveIds.has(id)) ?? null);
+  const base = RecoveryUI.initialChatRoute(live, defaultChoice, veniceConnection, preferredVeniceBackup, catalogModels, { godmodeWaterfall: godmodeOn });
   if (!base.length || base[0]?.startsWith('venice-catalog:')) {
     if (godmodeOn && customChain.length && base.length) {
       const veniceCustom = customChain.filter(id => catalogId(id) && id !== base[0]);
@@ -636,11 +642,11 @@ function newConversationProviders() {
     return base;
   }
   if (!godmodeOn) return base;
-  const veniceAllowed = Boolean(state.veniceConnectionId) && !state.privacy?.settings?.localOnly;
+  const veniceAllowed = Boolean(veniceConnection) && !state.privacy?.settings?.localOnly;
   const liveLiberated = RecoveryUI.buildGodmodeLiberatedStack?.(
     live,
-    veniceAllowed ? state.veniceConnectionId : null,
-    veniceAllowed ? veniceCatalog.models : [],
+    veniceAllowed ? veniceConnection : null,
+    veniceAllowed ? catalogModels : [],
     6
   ) || [];
   const nonCatalogCustom = customChain.filter(id => !catalogId(id) && liveIds.has(id));
@@ -754,7 +760,9 @@ function syncAdaptiveCompactUI() {
   if (shell) {
     const w = Math.round(shell.getBoundingClientRect().width);
     const wasCompact = shell.classList.contains('composer-compact');
-    const enterThreshold = appMode === 'godcode' ? 740 : 650;
+    // Leave room for Memory + GODMODE + orchestration controls as well as the
+    // model label. A fitting outer rail can still clip its last button at zoom.
+    const enterThreshold = appMode === 'godcode' ? 880 : 820;
     const exitThreshold = enterThreshold + 24;
     const manuallySquished = manualComposerHeight !== null && manualComposerHeight <= 72;
     const isCompact = manuallySquished || (w > 0 && (wasCompact ? w < exitThreshold : w < enterThreshold));
@@ -1133,7 +1141,7 @@ function renderPlanModeControl(task, loading = false) {
 }
 
 const CONTEXT_MODE_META = Object.freeze({
-  clean: { label: 'Clean', title: 'Clean Slate', icon: '○', desc: 'Zero memory, zero cross-chat history, no auto-learning — pure clean-room evals' },
+  clean: { label: 'Clean', title: 'Clean Slate', icon: '○', desc: 'No cross-chat memory, Twin, or learned tuning. Current chat history remains; start a new chat for a clean evaluation.' },
   minimal: { label: 'Minimal', title: 'Minimal Memory', icon: '◔', desc: 'Core memories only (top 3 · 900 chars); no cross-chat summaries' },
   unified: { label: 'Memory', title: 'Unified Context', icon: '◑', desc: 'Saved memories (top 8 · 2.4k chars) + 5 active projects & 6 recent chats (default)' },
   full: { label: 'Deep', title: 'Deep Recall', icon: '●', desc: 'Up to 80 memories + episodes (36k chars), 100 recent sessions, 12 cross-chat excerpts & active Loops' },
@@ -1158,7 +1166,7 @@ function renderContextModeControl(task, loading = false) {
   button.classList.toggle('enabled', mode !== 'clean');
   button.disabled = loading || contextModeBusy || globalEphemeral || Boolean(active) || isCrewBusy(task) || cancelled;
   button.title = globalEphemeral
-    ? 'Global Ephemeral Session is enabled in Settings → Privacy (zero memory across all chats).'
+    ? 'Global Ephemeral Session is enabled: memory recall and learning are off; chat transcripts remain saved.'
     : active
       ? 'Wait for the current turn to finish before changing context density.'
       : `Context density: ${meta.title} — ${meta.desc}`;
@@ -2185,12 +2193,7 @@ function renderHomeDashCardData(id) {
   }
   if (id === 'overwatch') {
     const airgap = Boolean(state.privacy?.settings?.localOnly);
-    const sandboxLabel = state.hostPlatform === 'win32'
-      ? 'AppContainer Active'
-      : state.hostPlatform === 'linux'
-        ? 'bwrap Active'
-        : 'Seatbelt Active';
-    return { id, title: 'Overwatch', icon: '⛨', value: airgap ? 'Airgap ON' : sandboxLabel, sub: airgap ? 'Local-only egress blocked' : 'OS sandbox & sweep ready' };
+    return { id, title: 'Overwatch', icon: '⛨', value: airgap ? 'Local-only ON' : 'Tool boundaries', sub: airgap ? 'Trusted local endpoints only' : 'Task sandbox · privacy controls' };
   }
   if (id === 'conclave') {
     const top = window.G0DConclave?.getTopLeader?.() || null;

@@ -44,10 +44,10 @@ test('pass20 (OAI & Neon Protocol): wire-protocol guards for Responses reasoning
   ]);
   const providersMjs = `${providersHttpMjs}\n${providersCliMjs}`;
 
-  assert.ok(providersMjs.includes("body.reasoning = { effort: apiEffort, summary: 'auto' }"), 'OpenAI Responses must request reasoning summaries');
+  // Reasoning summaries and Gemini thinking controls are covered at the request
+  // boundary in reasoning-policy.test.mjs, independent of helper placement.
   assert.ok(providersMjs.includes("!privacy?.ephemeralSession && !privacy?.strictZdr"), 'prompt_cache_key must check ephemeralSession & strictZdr');
   assert.ok(providersMjs.includes("const formatThinking = value =>"), 'formatThinking must be module-scoped so CodexProvider.turn() never throws ReferenceError');
-  assert.ok(providersMjs.includes("thinking_config: { include_thoughts: true, thinking_level: gLevel }"), 'Direct Gemini 3/4 OpenAI-compat must send thinking_config');
   assert.ok(!providersMjs.includes('thought_signature.slice(0, 8192)') && !providersMjs.includes('rawSig.slice(0, 8192)'), 'thoughtSignature must not truncate at 8192 bytes');
   assert.ok(providersMjs.includes('const modelHasEffortSuffix = /(?:-(?:low|medium|high|xhigh|minimal))$/i.test'), 'AntigravityCliProvider must not downgrade -high/-xhigh Neon models to medium');
   assert.ok(providersMjs.includes("attachmentsSig !== cached?.attachmentsSig"), 'AntigravityCliProvider must forward Turn 2+ user image attachments to warm ACP sessions');
@@ -61,7 +61,7 @@ test('pass20 (OAI & Neon Protocol): wire-protocol guards for Responses reasoning
   assert.ok(runnerMjs.includes("path.join(USER_HOME, '.cargo', 'bin')"), 'runner.mjs must mount ~/.cargo/bin safely');
 
   // UI & Clarity checks
-  assert.ok(appJs.includes("OAI reasoning low · Gemini thinking low"), 'Effort popover must document OAI & Gemini mapping');
+  assert.ok(appJs.includes('strongest supported reasoning'), 'Effort labels describe requests without promising a universal provider dialect');
   assert.ok(appJs.includes("airgapBlocked ? 'Airgap blocked' : ''"), 'Model picker must badge cloud models when Airgap is active');
   assert.ok(appJs.includes('lastReq?.data?.contextByteLimit'), 'Context meter must use real contextByteLimit, not hardcoded 128 KiB');
   assert.ok(wsCss.includes('.diff-split-cell { display: flex; align-items: baseline; min-width: 0; padding: 1px 6px; white-space: pre-wrap;'), 'Split diff must not put horizontal scrollbars on every line');

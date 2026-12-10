@@ -186,7 +186,7 @@ test('Commit 1: parallel read-only tool batch executes concurrently and tracks o
 
 test('Commit 2: dynamic real-repo prompt + AGENTS.md, fixture prompt preservation, workflows, Anthropic cache_control, and fresh-eyes compaction', async () => {
   // Real-world prompt vs fixture prompt
-  const realPrompt = compileInstructions({
+  const realContext = {
     task: { workspaceKind: 'project', execution: { enabled: true, network: false, timeoutMs: 30000 }, persona: 'plinian' },
     files: [
       { path: 'package.json', content: '{"name":"demo"}' },
@@ -194,13 +194,15 @@ test('Commit 2: dynamic real-repo prompt + AGENTS.md, fixture prompt preservatio
       { path: 'AGENTS.md', content: 'Always run npm test before finishing.' }
     ],
     tools: [{ name: 'repo.read' }, { name: 'repo.patch' }, { name: 'repo.glob' }]
-  });
+  };
+  const realPrompt = compileInstructions(realContext);
   assert.ok(!realPrompt.includes('sealed sandbox'));
   assert.ok(!realPrompt.includes('write ALL files in your first response'));
   assert.ok(realPrompt.includes('Node.js (package.json)'));
   assert.ok(realPrompt.includes('TypeScript (tsconfig.json)'));
-  assert.ok(realPrompt.includes('Repository guidance data'));
-  assert.ok(realPrompt.includes('Always run npm test before finishing.'));
+  assert.ok(!realPrompt.includes('Always run npm test before finishing.'), 'repository text must stay out of controller instructions');
+  assert.match(taskContextData(realContext).projectGuidance, /Repository guidance data/);
+  assert.match(taskContextData(realContext).projectGuidance, /Always run npm test before finishing\./);
 
   const fixturePrompt = compileInstructions({
     task: { fixtureId: 'task-board', persona: 'plinian' },

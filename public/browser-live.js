@@ -11,6 +11,7 @@
   let recentActions = [];
   let consoleOpen = false;
   let modeBusy = false;
+  let lastInteractionErrorAt = 0;
   let groundingOn = false;
   let groundingElements = [];
   let groundingViewport = { width: 1280, height: 800 };
@@ -147,7 +148,7 @@
         document.getElementById('bl-resume-agent')?.focus();
         return;
       }
-      if (['Enter', 'Tab', 'Backspace'].includes(e.key)) {
+      if (['Enter', 'Tab', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
         e.preventDefault();
         e.stopPropagation();
         sendInteraction({ kind: 'key', key: e.key });
@@ -696,14 +697,19 @@
         headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
         body: JSON.stringify(payload),
       });
-      if (!res.ok) return;
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof json.error === 'string' ? json.error : json.error?.message || 'Browser input failed.');
       if (taskId !== currentTaskId) return;
       if (json.status) statusData = json.status;
       const seq = Number(json.status?.frameSeq) || 0;
       fetchFrame(`/api/tasks/${encodeURIComponent(taskId)}/browser/frame?v=${seq || Date.now()}`, seq, taskId);
       if (groundingOn) void refreshGrounding();
-    } catch {}
+    } catch (err) {
+      if (taskId === currentTaskId && Date.now() - lastInteractionErrorAt > 2000) {
+        lastInteractionErrorAt = Date.now();
+        window.toast?.(err?.message || 'Browser input failed. Check the connection and try again.');
+      }
+    }
   }
 
   async function refreshGrounding() {
@@ -850,6 +856,7 @@
       lastDrawBox = null;
       consoleOpen = false;
       recentActions = [];
+      lastInteractionErrorAt = 0;
       reticle = null;
       if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
       renderUI();

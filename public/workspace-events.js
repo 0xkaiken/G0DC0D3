@@ -954,6 +954,8 @@ document.addEventListener('click', event => {
 $('#panel-files').addEventListener('input',event=>{if(event.target.id==='file-filter'){fileQueries.set(selectedId,event.target.value);renderFileTree();}});
 let composerAttachments = [];
 let composerFileAttachments = [];
+const COMPOSER_FILE_LIMIT = 20 * 1024 * 1024;
+const COMPOSER_TEXT_CHARS = 480000;
 
 function clearComposerAttachments() {
   composerAttachments = [];
@@ -1019,6 +1021,7 @@ async function addComposerFiles(fileList, sourceLabel = '') {
   let added = 0;
   for (const file of files) {
     if (composerScope !== startScope || selectionVersion !== startVersion) return added;
+    if (file.size > COMPOSER_FILE_LIMIT) { toast(`${file.name} exceeds the 20 MB attachment limit.`); continue; }
     if (/^image\/(png|jpeg|webp|gif)$/i.test(file.type)) {
       if (composerAttachments.length >= 4) { toast('Up to 4 images per message.'); continue; }
       try {
@@ -1034,7 +1037,6 @@ async function addComposerFiles(fileList, sourceLabel = '') {
     if (composerFileAttachments.length >= 6) { toast('Up to 6 document/code files per message.'); continue; }
     const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
     if (isPdf) {
-      if (file.size > 6 * 1024 * 1024) { toast(`${file.name} exceeds the 6 MB PDF limit.`); continue; }
       try {
         const dataUrl = await new Promise((resolve, reject) => {
           const r = new FileReader();
@@ -1056,14 +1058,18 @@ async function addComposerFiles(fileList, sourceLabel = '') {
       }
       continue;
     }
-    if (file.size > 2 * 1024 * 1024) { toast(`${file.name} is too large (max 2 MB for text/code files).`); continue; }
     try {
-      let text = await file.text();
+      // Four UTF-8 bytes per character covers the retained text without reading
+      // the whole 20 MB file into the WebView. The message budget stays bounded.
+      const prefix = file.slice(0, COMPOSER_TEXT_CHARS * 4);
+      let text = await prefix.text();
       if (composerScope !== startScope || selectionVersion !== startVersion) return added;
       if (text.includes('\u0000')) { toast(`${file.name} appears to be binary — attach images, PDFs, or text/code files.`); continue; }
-      if (text.length > 480000) text = text.slice(0, 480000) + '\n[…truncated at 480,000 chars…]';
-      const kb = Math.max(0.1, text.length / 1024).toFixed(1);
-      composerFileAttachments.push({ name: (file.name || 'file.txt').slice(0, 120), content: text, meta: `${kb} KB` });
+      const excerpt = file.size > prefix.size || text.length > COMPOSER_TEXT_CHARS;
+      if (excerpt) text = text.slice(0, COMPOSER_TEXT_CHARS) + '\n[…excerpt: first 480,000 characters; remaining file content not included…]';
+      const size = file.size >= 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(0.1, file.size / 1024).toFixed(1)} KB`;
+      composerFileAttachments.push({ name: (file.name || 'file.txt').slice(0, 120), content: text, meta: `${size}${excerpt ? ' · excerpt' : ''}` });
+      if (excerpt) toast(`${file.name}: attached the first 480,000 characters. Open the file in a project to work with all of it.`);
       added++;
     } catch {
       if (composerScope === startScope && selectionVersion === startVersion) toast(`Could not read ${file.name}.`);
@@ -1394,7 +1400,7 @@ function positionUltraPopover() {
   const rect = resolveAnchorRect(btn);
   const popW = Math.min(368, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
-  const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
+  const bottom = Math.max(12, Math.min(window.innerHeight - pop.offsetHeight - 12, window.innerHeight - rect.top + 8));
   pop.style.left = `${Math.round(left)}px`;
   pop.style.bottom = `${Math.round(bottom)}px`;
 }
@@ -1593,7 +1599,7 @@ function positionEffortPopover() {
   const rect = resolveAnchorRect(btn);
   const popW = pop.offsetWidth || Math.min(356, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
-  const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
+  const bottom = Math.max(12, Math.min(window.innerHeight - pop.offsetHeight - 12, window.innerHeight - rect.top + 8));
   pop.style.left = `${Math.round(left)}px`;
   pop.style.bottom = `${Math.round(bottom)}px`;
 }
@@ -1669,7 +1675,7 @@ function positionContextPopover() {
   const rect = resolveAnchorRect(btn);
   const popW = pop.offsetWidth || Math.min(356, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
-  const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
+  const bottom = Math.max(12, Math.min(window.innerHeight - pop.offsetHeight - 12, window.innerHeight - rect.top + 8));
   pop.style.left = `${Math.round(left)}px`;
   pop.style.bottom = `${Math.round(bottom)}px`;
 }

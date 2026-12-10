@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.3.9-7c3aed?style=flat-square" alt="v0.3.9">
+  <img src="https://img.shields.io/badge/version-v0.4.0-7c3aed?style=flat-square" alt="v0.4.0">
   <img src="https://img.shields.io/badge/platform-macOS_12%2B_%7C_Linux_(bwrap)_%7C_Windows_10%2F11_(AppContainer)-111111?style=flat-square" alt="macOS 12+, Linux, and Windows 10/11">
   <img src="https://img.shields.io/badge/runtime-Node_22.13%2B-339933?style=flat-square" alt="Node.js 22.13+">
   <img src="https://img.shields.io/badge/npm_deps-0-d97706?style=flat-square" alt="Zero npm dependencies">
@@ -65,12 +65,12 @@ CLI: `node src/cli.mjs --help` · Tests: `npm test` · Deep Smoke: `npm run smok
 - **◈ Visualize Live Sidecar Dashboards**: One click (or `/visualize`) spawns a zero-pollution sidecar generating bespoke interactive HTML/SVG/JS dashboards rendered inside a strict CSP-sandboxed iframe (`sandbox="allow-scripts"`, `connect-src 'none'`) with live `postMessage` telemetry and inline refinement.
 - **HyperTuner Empirical-Bayes Hyperparameter Layer**: Toggleable (`Off / Passive / Active`) optimization layer in `Settings → Autonomy & Tuning` that learns sampling archetypes (`Surgical`, `Focused`, `Balanced`, `Exploratory`, `High Entropy`) per `(model × task domain × reasoning effort)` via 3-level Empirical Bayes shrinkage & Thompson Sampling — strictly clamped to provider limits.
 - **Live Browser 2.0 & Human Takeover**: Watch agents browse and test apps live via CDP screencast + animated click reticles + numbered visual grounding overlays, pause for interactive **Human Takeover** (logins/2FA/manual clicks) with one click, or pop out an isolated non-headless Chromium window.
-- **Brain 2.0 Memory & Full Wire Transparency (`Settings → Developer`)**: Hybrid FTS5 + semantic vector memory with temporal decay, plus inspect/edit/reset every system prompt block, all **33 tool schemas**, **Prefills & Message Shaping** (off by default), and **Live Wire Preview** before a single byte leaves localhost.
+- **Brain 2.0 Memory & Full Wire Transparency (`Settings → Developer`)**: Local FTS5 + fuzzy lexical memory with temporal decay, plus inspect/edit/reset every system prompt block, the available tool schemas, **Prefills & Message Shaping** (off by default), and **Live Wire Preview** before a single byte leaves localhost.
 - **Persistent ACP v1 Multi-Harness + 5 CLI Subscriptions + 8 Cloud APIs + Local/HF Hub**:
   - **ACP v1 & CLI subscriptions**: Persistent JSON-RPC 2.0 **Agent Client Protocol (ACP)** sessions with OS-sandboxed `terminal/*` & workspace-scoped `fs/*` across **Google Antigravity (`agy`)**, **Codex**, **Claude Code**, **Gemini CLI**, and **GitHub Copilot**.
   - **Direct cloud APIs**: **OpenAI**, **Anthropic**, **xAI (Grok)**, **Google Gemini**, **Meta AI**, **OpenRouter**, **Venice**, and **Nous** — with live catalogs and **Ultra-Plinian** routing & 2–4 model blind-judged arenas.
   - **Local & HuggingFace stacks**: 1-click auto-discovery across **Ollama**, **LM Studio**, **llama.cpp**, **vLLM**, **MLX**, **TGI**, **SGLang**, and **Jan**, plus **HuggingFace Hub / GGUF** quick-pull and copyable serve recipes.
-- **Zero-Dep Defense-in-Depth, 11 Themes & Hardened Airgap**: **0 npm dependencies**, **0 telemetry** (optional GitHub Releases update checks can be toggled off in Settings and are disabled under Local-Only Airgap), macOS Seatbelt / Linux `bwrap` / Windows AppContainer and JobObject sandboxing, device-bound secret storage (including DPAPI on Windows), 1-click **Hardened** & **Airgap Lockdown** presets, outbound secret redaction, strict zero-inline-`style=` CSP, **11 WCAG-verified themes**, and pre-request CDP SSRF gating. See [SECURITY.md](SECURITY.md).
+- **Zero-Dep Defense-in-Depth, 11 Themes & Local Endpoint Controls**: **0 npm dependencies**, **0 telemetry** (optional GitHub Releases update checks can be toggled off in Settings and are disabled under Local endpoints only), macOS Seatbelt / Linux `bwrap` / Windows AppContainer and JobObject sandboxing, OS Keychain / Keyring / Windows DPAPI credential storage, 1-click **Hardened** & **Local Lockdown** presets, outbound secret redaction, strict zero-inline-`style=` CSP, **11 WCAG-verified themes**, and pre-request CDP SSRF gating. Local servers remain responsible for their onward routing. See [SECURITY.md](SECURITY.md).
 
 <details>
 <summary>More screenshots</summary>
@@ -95,3 +95,56 @@ CLI: `node src/cli.mjs --help` · Tests: `npm test` · Deep Smoke: `npm run smok
 Dual-licensed under **[AGPL-3.0](LICENSE)** (open source) and commercial licensing via [GitHub Issues](https://github.com/elder-plinius/G0DC0D3/issues). Third-party asset notices in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 **Experimental research demo — provided "AS IS" without warranty of any kind.** You are solely responsible for your prompts, tool grants, commands, and compliance with applicable laws and third-party provider Terms of Service.
+
+### Reasoning controls on local servers
+
+Choose the actual server stack when adding a model; port-based discovery is only a hint.
+An explicitly configured output ceiling is an owner limit: catalog defaults, effort settings, continuations, and recovery cannot increase it.
+Local connections persist `maxOutputTokens` (initial output allowance, default 8,192) and `maxOutputTokensCeiling` (maximum allowance, default 65,536). Both accept integers from 512 to 65,536; the initial allowance cannot exceed the ceiling. Reconnecting the same endpoint preserves these limits unless explicitly changed. Effort and recovery may raise the initial allowance only within the ceiling and the available context.
+MLX-LM and MLX-VLM are separate choices because their request controls differ.
+A responding endpoint is not proof of working tool use. For example, MLX-LM configurations that return raw GPT-OSS Harmony channels need a compatible server-side parser. Godmode reports that configuration error instead of treating the unparsed output as a completed action.
+
+| Server | Effort controls sent by Godmode | Numeric reasoning limit |
+| --- | --- | --- |
+| Ollama | OpenAI-compatible `reasoning_effort` | None; `max_tokens` bounds total output |
+| MLX-LM | `chat_template_kwargs` for thinking and effort | None; depends on the model template |
+| MLX-VLM | Thinking enabled with `thinking_budget`; Fast requests a small 128-token budget | Requires compatible thinking delimiters |
+| llama.cpp | Template toggle, effort, `reasoning_budget_tokens` | Requires the server's reasoning sampler/template |
+| vLLM | Template toggle, effort, `thinking_token_budget` | Requires a configured reasoning parser/boundaries |
+
+Medium/High/Max request 2,048/8,192/24,576 thinking tokens on servers that support
+numeric budgets, clamped below the total output limit to leave answer space. These
+are server-side controls, not a client-enforced guarantee. Always-reasoning models
+may ignore a disable hint. Unknown servers retain the legacy compatibility dialect.
+New Claude models use adaptive thinking and effort; older supported models retain
+manual budgets. HTTP 400 compatibility retries can remove unsupported controls;
+the outbound inspector records each attempt and its actual redacted request.
+When an MLX template explicitly rejects `high` and lists `xhigh`, `medium`, and `low`, Godmode retries once with `xhigh`, preserving the remaining request and its token ceiling. Unrelated 404 errors remain failures.
+
+Protocol references: [Ollama](https://github.com/ollama/ollama/blob/main/docs/api/openai-compatibility.mdx),
+[MLX-LM](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/server.py),
+[MLX-VLM](https://github.com/Neywa-Labs/mlx-vlm),
+[llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server-schema.cpp),
+[vLLM](https://docs.vllm.ai/en/stable/features/reasoning_outputs/),
+[Claude](https://platform.claude.com/docs/en/build-with-claude/thinking).
+
+### Memory deletion and local history
+
+Memory deletion removes the memory row, its search-index entries and pin/mute
+references together. Bulk deletion uses the same transaction. Existing search
+indexes are rebuilt once when secure deletion is enabled, and deletions attempt
+to truncate the current SQLite journal. Editing a memory also removes its old
+index terms. A separate database reader can delay journal cleanup. This does not
+erase copies in chat transcripts, exports, backups, filesystem snapshots or SSD
+history. Soft “forget” archives a memory; hard delete removes it from the memory
+store. Full Burn Bag additionally removes saved chats when requested.
+
+### Request timeouts
+
+Untouched automatic timeouts allow extra patience for slow local models and higher
+reasoning effort. Editing **Request timeout** makes that value a hard ceiling for
+new turns, shared by their internal transport retries; effort and local-model
+selection cannot enlarge it. Existing saved limits without an intent marker are
+also treated as ceilings. The API can explicitly restore adaptive patience with
+`explicitRequestTimeout: false`. Task call limits and autopilot duration are
+separate bounds; changing this setting does not restart an already active request.

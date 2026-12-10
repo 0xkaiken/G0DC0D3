@@ -44,6 +44,7 @@
   <script src="/app-tasks.js" defer></script>
   <script src="/services-hub.js" defer></script>
   <script src="/timeline.js" defer></script>
+  <script src="/preview-tabs.js" defer></script>
   <script src="/workspace-docks.js" defer></script>
   <script src="/workspace-events.js" defer></script>
   <script src="/workspace-actions.js" defer></script>
@@ -401,7 +402,7 @@
     <section id="api-key-setup" class="settings-card api-key-setup" data-model-subtab="connections">
       <div class="settings-card-head">
         <h4>Connect a Provider or Local Server</h4>
-        <p>Paste a cloud API key (auto-detected by prefix, stored in your device-only encrypted vault / Keyring) or register a local OpenAI-compatible server.</p>
+        <p>Paste a cloud API key (auto-detected by prefix, stored in your OS Keychain / Keyring) or register a local OpenAI-compatible server.</p>
       </div>
       <div class="api-key-subblock">
         <h5>Cloud API key</h5>
@@ -426,7 +427,8 @@
           <button type="button" class="local-preset-chip" data-local-preset="lmstudio" data-url="http://127.0.0.1:1234/v1" data-placeholder="Auto-detected if blank (e.g. qwen2.5-coder-32b-instruct)">LM Studio</button>
           <button type="button" class="local-preset-chip" data-local-preset="llamacpp" data-url="http://127.0.0.1:8080/v1" data-placeholder="Auto-detected if blank (or model alias)">llama.cpp</button>
           <button type="button" class="local-preset-chip" data-local-preset="vllm" data-url="http://127.0.0.1:8000/v1" data-placeholder="Auto-detected if blank (e.g. Qwen/Qwen3-Coder-30B-A3B-Instruct)">vLLM</button>
-          <button type="button" class="local-preset-chip" data-local-preset="mlx" data-url="http://127.0.0.1:8081/v1" data-placeholder="Auto-detected if blank (e.g. mlx-community/Qwen3-Coder-30B-A3B-4bit)">MLX</button>
+          <button type="button" class="local-preset-chip" data-local-preset="mlx" data-url="http://127.0.0.1:8081/v1" data-placeholder="Auto-detected if blank (e.g. mlx-community/Qwen3-Coder-30B-A3B-4bit)">MLX-LM</button>
+          <button type="button" class="local-preset-chip" data-local-preset="mlx-vlm" data-url="http://127.0.0.1:8083/v1" data-placeholder="Auto-detected if blank (e.g. mlx-community/Qwen3.5-4B-4bit)">MLX-VLM</button>
           <button type="button" class="local-preset-chip" data-local-preset="tgi" data-url="http://127.0.0.1:8082/v1" data-placeholder="Auto-detected if blank">HF TGI</button>
           <button type="button" class="local-preset-chip" data-local-preset="sglang" data-url="http://127.0.0.1:30000/v1" data-placeholder="Auto-detected if blank">SGLang</button>
           <button type="button" class="local-preset-chip" data-local-preset="jan" data-url="http://127.0.0.1:1337/v1" data-placeholder="Auto-detected if blank">Jan</button>

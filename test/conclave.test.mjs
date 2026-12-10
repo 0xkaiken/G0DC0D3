@@ -166,7 +166,8 @@ test('Conclave UI renders Stage, Cards, Timeline, Arena Race, Worker Inspector, 
     assert.equal(cardCount, 3);
 
     // Inspect first worker & steer in demo mode
-    await pool.act(sid, { action: 'click', selector: '[data-conclave-select]', waitMs: 250 }, { privacy: { localOnly: false } });
+    const firstWorkerSelector = await pool.evaluate(sid, { expression: `JSON.stringify('[data-conclave-select="' + CSS.escape(document.querySelector('[data-conclave-select]').dataset.conclaveSelect) + '"]')` });
+    await pool.act(sid, { action: 'click', selector: JSON.parse(firstWorkerSelector.result), waitMs: 250 }, { privacy: { localOnly: false } });
     const inspectorVisible = JSON.parse((await pool.evaluate(sid, { expression: `!document.querySelector('#conclave-inspector')?.classList.contains('hidden')` })).result);
     assert.equal(inspectorVisible, true);
 
@@ -194,7 +195,7 @@ test('Conclave UI renders Stage, Cards, Timeline, Arena Race, Worker Inspector, 
     assert.equal(chamberCheck.inlineStyles, 0);
 
     // Open margin note on first section, submit a steer note, endorse a section, resolve first decision, nudge council, toggle Autonomy Dial
-    await pool.act(sid, { action: 'click', selector: '[data-chamber-note-open]', waitMs: 150 }, { privacy: { localOnly: false } });
+    await pool.act(sid, { action: 'click', selector: '[data-chamber-note-open="demo-sec-1"]', waitMs: 150 }, { privacy: { localOnly: false } });
     const chamberInteract = JSON.parse((await pool.evaluate(sid, {
       expression: `(() => {
         const inp = document.querySelector('#conclave-view-chamber [data-chamber-note-input]');

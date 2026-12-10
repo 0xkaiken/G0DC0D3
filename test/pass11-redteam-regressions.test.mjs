@@ -166,7 +166,7 @@ test('Pass 11 Runtime, Server & Preview: ephemeral cron/retitle gate, strict rea
         body: JSON.stringify({ objective: 'Check ephemeral gates', providerIds: ['test:live'] }),
       }).then(r => r.json());
 
-      app.runtime.updatePrivacy({ ephemeralSession: true });
+      await app.runtime.updatePrivacy({ ephemeralSession: true });
 
       const retitleRes = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(created.task.id)}/retitle`, {
         method: 'POST',

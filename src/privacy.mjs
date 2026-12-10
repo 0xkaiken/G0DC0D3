@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
  * - Never reads local CLI auth files to extract or hash user identities.
  * - Honest per-provider ZDR posture classification (no privacy-washing).
  * - Automatic ZDR request shaping (OpenRouter provider.zdr + data_collection=deny, OpenAI store=false).
- * - Optional Strict ZDR Gate and Local-Only Airgap Mode enforced at runtime & provider boundaries.
+ * - Optional Strict ZDR Gate and local endpoint policy enforced at runtime & provider boundaries.
  * - Pre-flight outbound secret redaction before prompts leave the machine for cloud endpoints.
  */
 
@@ -58,7 +58,7 @@ export const SECURITY_PROFILES = Object.freeze({
   }),
   lockdown: Object.freeze({
     id: 'lockdown',
-    label: 'Airgap Lockdown (Zero Egress)',
+    label: 'Local Lockdown',
     zdrRouting: true,
     strictZdr: true,
     localOnly: true,
@@ -75,9 +75,38 @@ export const DEFAULT_PRIVACY_SETTINGS = Object.freeze({
   localOnly: false,
   redactOutboundSecrets: true,
   ephemeralSession: false,
+  recallOtherChats: true,
   scopeAllow: Object.freeze([]),
   scopeDeny: Object.freeze([]),
 });
+
+/** Keep an owner's policy revocation attached to retries and auxiliary calls. */
+export function withPolicySignal(signal, policySignal) {
+  return signal && policySignal ? AbortSignal.any([signal, policySignal]) : signal || policySignal;
+}
+
+/** Shared by recall, learned routing and personalization; current-chat history remains available. */
+export function allowsMemoryContext(task, privacy = {}) {
+  return Boolean(task) && String(task.contextMode || '').trim().toLowerCase() !== 'clean' && privacy?.ephemeralSession !== true;
+}
+
+export function allowsTaskLearning(task, privacy = {}) {
+  return allowsMemoryContext(task, privacy) && task.policy?.learning !== false;
+}
+
+export function allowsCrossChatRecall(task, privacy = {}) {
+  return allowsMemoryContext(task, privacy) && String(task.contextMode || '').trim().toLowerCase() !== 'minimal'
+    && privacy?.recallOtherChats !== false;
+}
+
+export function privacyPolicyTightened(current, next) {
+  if (current.recallOtherChats !== false && next.recallOtherChats === false) return true;
+  if (['localOnly', 'strictZdr', 'ephemeralSession', 'redactOutboundSecrets', 'zdrRouting'].some(key => next[key] === true && current[key] !== true)) return true;
+  if (next.scopeDeny.some(host => !current.scopeDeny.includes(host))) return true;
+  // Host wildcards make general subset comparison subtle. Any changed, nonempty
+  // allowlist revokes old grants; clearing it is an explicit relaxation.
+  return next.scopeAllow.length > 0 && JSON.stringify([...next.scopeAllow].sort()) !== JSON.stringify([...current.scopeAllow].sort());
+}
 
 function normalizeScopePatterns(raw, fieldName) {
   if (raw === undefined) return undefined;
@@ -147,6 +176,7 @@ function hostMatchesScopePattern(host, pattern) {
   return true;
 }
 
+/** @param {string} rawUrl @param {{scopeAllow?: readonly string[], scopeDeny?: readonly string[]}} [privacy] */
 export function checkTargetScope(rawUrl, privacy = DEFAULT_PRIVACY_SETTINGS) {
   const scopeAllow = Array.isArray(privacy?.scopeAllow) ? privacy.scopeAllow : [];
   const scopeDeny = Array.isArray(privacy?.scopeDeny) ? privacy.scopeDeny : [];
@@ -187,12 +217,13 @@ export function checkTargetScope(rawUrl, privacy = DEFAULT_PRIVACY_SETTINGS) {
   return { allowed: true, code: null, message: null };
 }
 
+/** @param {Record<string, any>} [input] @param {any} [base] */
 export function normalizePrivacySettings(input = {}, base = DEFAULT_PRIVACY_SETTINGS) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw Object.assign(new Error('Privacy settings must be an object.'), { code: 'INVALID_PRIVACY', status: 400 });
   }
   const allowed = new Set([...Object.keys(DEFAULT_PRIVACY_SETTINGS), 'applyProfile']);
-  const boolKeys = new Set(['zdrRouting', 'strictZdr', 'localOnly', 'redactOutboundSecrets', 'ephemeralSession']);
+  const boolKeys = new Set(['zdrRouting', 'strictZdr', 'localOnly', 'redactOutboundSecrets', 'ephemeralSession', 'recallOtherChats']);
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) {
       throw Object.assign(new Error(`Unknown privacy setting: ${key}`), { code: 'INVALID_PRIVACY', status: 400 });
@@ -228,6 +259,7 @@ export function normalizePrivacySettings(input = {}, base = DEFAULT_PRIVACY_SETT
     localOnly: input.localOnly ?? profileSeed.localOnly ?? base.localOnly ?? false,
     redactOutboundSecrets: input.redactOutboundSecrets ?? profileSeed.redactOutboundSecrets ?? base.redactOutboundSecrets ?? true,
     ephemeralSession: input.ephemeralSession ?? profileSeed.ephemeralSession ?? base.ephemeralSession ?? false,
+    recallOtherChats: input.recallOtherChats ?? base.recallOtherChats ?? true,
     scopeAllow,
     scopeDeny,
   };
@@ -305,21 +337,28 @@ export function classifyProviderZdr(provider) {
     };
   }
   const host = extractHost(provider.baseUrl);
+  const ollamaEndpoint = provider.inferenceStack === 'ollama' || /:11434(?:\/|$)/.test(String(provider.baseUrl || ''));
+  const knownCloud = provider.remoteInference === true || (ollamaEndpoint && /(?:^|[-:])cloud$/i.test(String(provider.model || '')));
+  if (knownCloud) {
+    return { zdrClass: 'provider-policy', label: 'CLOUD VIA ENDPOINT',
+      detail: 'This model is backed by remote inference, even when its API endpoint is on this machine. Retention follows the remote operator.',
+      strictZdrEligible: false, localOnly: false, skipSecretRedaction: false };
+  }
   if (isLoopbackUrl(provider.baseUrl)) {
     return {
       zdrClass: 'local-only',
-      label: 'LOCAL ONLY',
-      detail: 'On-device loopback inference — prompts and code never leave this machine.',
+      label: 'LOCAL ENDPOINT',
+      detail: 'Loopback API endpoint. Its operator controls whether inference stays on-device or is forwarded; Godmode does not sandbox an externally managed server.',
       strictZdrEligible: true,
       localOnly: true,
-      skipSecretRedaction: true
+      skipSecretRedaction: false
     };
   }
   if (provider.tier === 'local' && isPrivateLanUrl(provider.baseUrl)) {
     return {
       zdrClass: 'local-lan',
       label: 'LOCAL LAN',
-      detail: `Private network / Docker bridge inference (${host}) — zero public internet egress; outbound secret redaction remains active.`,
+      detail: `Private network / Docker bridge endpoint (${host}). Its operator controls onward routing and retention; outbound secret redaction remains active.`,
       strictZdrEligible: true,
       localOnly: true,
       skipSecretRedaction: false
@@ -378,7 +417,7 @@ export function checkProviderPrivacyAllowed(provider, privacy = DEFAULT_PRIVACY_
       allowed: false,
       code: 'PRIVACY_LOCAL_ONLY',
       posture,
-      message: `Local-Only Airgap Mode is enabled. Blocked non-local provider "${provider?.label || provider?.id || 'unknown'}". Switch to a local loopback model (e.g. Ollama) or disable Local-Only Mode in Settings → Permissions & Privacy.`
+      message: `Local endpoints only is enabled. Blocked non-local provider "${provider?.label || provider?.id || 'unknown'}". Switch to a trusted local model endpoint or disable this policy in Settings → Permissions & Privacy.`
     };
   }
   if (settings.strictZdr && !posture.strictZdrEligible) {
@@ -402,7 +441,7 @@ export function applyZdrRequestPolicy(provider, body, privacy = DEFAULT_PRIVACY_
   const host = extractHost(provider?.baseUrl);
   const zdrFlags = [];
   if (posture.localOnly) {
-    zdrFlags.push('local-only:no-egress');
+    zdrFlags.push(provider?.kind === 'scripted' ? 'local-only:no-egress' : 'local-endpoint:operator-trusted');
     return { posture, zdrFlags };
   }
   if (host === 'api.venice.ai' || host.endsWith('.venice.ai')) {

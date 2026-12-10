@@ -6,6 +6,7 @@ import path from 'node:path';
 import { normalizeQuestions, normalizeQuestionAnswers } from '../src/questions.mjs';
 import { createApp } from '../src/server.mjs';
 import { BrowserPool } from '../src/browser-env.mjs';
+import { waitFor } from './helpers/wait-for.mjs';
 
 const questions = [
   { id: 'db', question: 'Which database?', options: ['SQLite (Recommended)', 'PostgreSQL'], multiSelect: false },
@@ -150,7 +151,7 @@ test('Chromium: clickable single/multi choices, custom input, refresh, keyboard,
     await pool.open(sid, { url: server.root, viewport: { width: 1280, height: 900 }, waitMs: 700 }, { privacy: { localOnly: false } });
     const evaluate = async expression => JSON.parse((await pool.evaluate(sid, { expression })).result);
     const act = args => pool.act(sid, { waitMs: 50, ...args }, { privacy: { localOnly: false } });
-    await until(() => evaluate(`typeof selectTask === 'function' && Boolean(window.G0DApp)`), 15000);
+    await waitFor(() => evaluate(`typeof selectTask === 'function' && Boolean(window.G0DApp && !refreshing && document.querySelector('#connection.online'))`), 'question fixture initial refresh');
     await evaluate(`(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); window.__choiceErrors = []; window.addEventListener('error', e => __choiceErrors.push(e.message)); window.addEventListener('unhandledrejection', e => __choiceErrors.push(String(e.reason))); window.addEventListener('securitypolicyviolation', e => __choiceErrors.push(e.violatedDirective)); return true; })()`);
     await evaluate(`selectTask(${JSON.stringify(task.id)}).then(() => true)`);
     await until(() => evaluate(`!document.querySelector('#question-banner').classList.contains('hidden')`));
@@ -162,10 +163,10 @@ test('Chromium: clickable single/multi choices, custom input, refresh, keyboard,
     assert.equal(await evaluate(`document.querySelector('#question-banner input[type=radio]').getBoundingClientRect().width <= 20`), true);
     const db = '[data-question-id="db"]';
     const checks = '[data-question-id="checks"]';
-    await act({ action: 'click', selector: `${db} input[type=radio]` });
+    await act({ action: 'click', selector: `${db} input[value="SQLite (Recommended)"]` });
     await act({ action: 'type', selector: `${db} .question-other-input`, text: 'DuckDB', clear: true });
     assert.equal(await evaluate(`document.querySelectorAll('${db} input:checked').length`), 0);
-    await act({ action: 'click', selector: `${db} input[type=radio]` });
+    await act({ action: 'click', selector: `${db} input[value="SQLite (Recommended)"]` });
     await until(() => evaluate(`Boolean(document.querySelector('${db} input:checked'))`));
     assert.equal(await evaluate(`document.querySelector('${db} .question-other-input').value === ''`), true);
     // CDP clicks on styled radio labels may not place native focus on the
@@ -190,7 +191,7 @@ test('Chromium: clickable single/multi choices, custom input, refresh, keyboard,
     assert.deepEqual(seen.get(task.id).answers, normalizeQuestionAnswers(questions, [{ id: 'db', selected: ['PostgreSQL'] }, answers[1]]));
     const skipTask = await server.ask();
     await evaluate(`selectTask(${JSON.stringify(skipTask.id)}).then(() => true)`);
-    await act({ action: 'click', selector: `${db} input[type=radio]` });
+    await act({ action: 'click', selector: `${db} input[value="SQLite (Recommended)"]` });
     await act({ action: 'click', selector: '#question-skip-btn' });
     await until(() => seen.has(skipTask.id));
     assert.equal(seen.get(skipTask.id).answered, false);
@@ -209,6 +210,7 @@ test('Chromium: clickable single/multi choices, custom input, refresh, keyboard,
       return current;
     });
     await pool.open(sid, { url: server.root, viewport: { width: 390, height: 844 }, waitMs: 300 }, { privacy: { localOnly: false } });
+    await waitFor(() => evaluate(`Boolean(window.G0DApp && !refreshing && document.querySelector('#connection.online'))`), 'question fixture mobile refresh');
     await evaluate(`selectTask(${JSON.stringify(longTask.id)}).then(() => true)`);
     await evaluate(`(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); return true; })()`);
     assert.equal(await evaluate(`document.querySelectorAll('#question-banner img').length`), 0);

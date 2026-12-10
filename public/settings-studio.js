@@ -156,6 +156,7 @@ async function selectSettingsPane(pane, options = {}) {
   if (searchInput && searchInput.value) { searchInput.value = ''; renderSettingsSearchResults(''); }
   settingsPane = pane;
   $$('[data-settings-tab]').forEach(button => { const active = button.dataset.settingsTab === pane; button.setAttribute('aria-selected', String(active)); button.tabIndex = active ? 0 : -1; });
+  $(`[data-settings-tab="${pane}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   $$('#settings-dialog [role="tabpanel"]').forEach(panel => panel.hidden = panel.id !== `settings-pane-${pane}`);
   $('.settings-body').scrollTop = 0;
   const scopedPanes = new Set(['models', 'autonomy', 'tools']);
@@ -649,6 +650,7 @@ $('#privacy-burn-btn')?.addEventListener('click', async () => {
   settingsFeedback('Clearing session telemetry, learning, and ephemeral browser profiles…');
   try {
     const res = await api('/api/privacy/burn', { method: 'POST', body: JSON.stringify({ includeTasks: false }) });
+    closeArtifactDock({ recordDismiss: false });
     window.G0DConclaveWorkflows?.reset();
     if (typeof clearHomeDashSession === 'function') clearHomeDashSession(false);
     if (res.privacy) renderPrivacySettings(res.privacy);
@@ -659,8 +661,12 @@ $('#privacy-burn-btn')?.addEventListener('click', async () => {
     if (typeof refresh === 'function') await refresh().catch(() => {});
     if (typeof renderOverseerSection === 'function') renderOverseerSection();
     if (typeof renderOverseerEdge === 'function') renderOverseerEdge();
-    settingsFeedback('Session cleared: wiped outbound audit, local learning, refusal patterns & ephemeral browsers.');
-    toast('Session cleared cleanly.');
+    const incomplete = res.burned !== true || res.partial === true;
+    const message = incomplete
+      ? `Cleanup incomplete: ${(res.failures || []).map(f => f.area).join(', ') || 'some session state remains'}. Close active work and retry.`
+      : 'Session cleared: outbound audit, local learning, refusal patterns, and ephemeral browsers.';
+    settingsFeedback(message, incomplete);
+    toast(message);
   } catch (error) {
     settingsFeedback(error.message, true);
     toast(error.message);
@@ -670,17 +676,18 @@ $('#privacy-burn-btn')?.addEventListener('click', async () => {
 });
 $('#privacy-shred-all-btn')?.addEventListener('click', async () => {
   const ok = await confirmModal({
-    title: 'Shred All Data?',
-    message: 'Permanently shreds all saved chats, memories, Dreams, schedules, diagnostic logs, and RAM caches, then compacts SQLite (VACUUM). This cannot be undone.',
-    confirmLabel: 'Shred All Data',
+    title: 'Delete saved data?',
+    message: 'Deletes saved chats, memories, loop state, schedules, diagnostic logs, and caches from this installation. Settings, connections, and workspace files stay. Backups and system snapshots are not erased. This cannot be undone.',
+    confirmLabel: 'Delete Saved Data',
     danger: true,
   });
   if (!ok) return;
   const btn = $('#privacy-shred-all-btn');
   if (btn) btn.disabled = true;
-  settingsFeedback('Shredding all local chats, memories, caches, and logs…');
+  settingsFeedback('Deleting saved chats, memories, caches, and logs…');
   try {
     const res = await api('/api/privacy/burn', { method: 'POST', body: JSON.stringify({ includeTasks: true }) });
+    closeArtifactDock({ recordDismiss: false });
     window.G0DConclaveWorkflows?.reset();
     if (typeof clearHomeDashSession === 'function') clearHomeDashSession(true);
     if (res.privacy) renderPrivacySettings(res.privacy);
@@ -692,8 +699,12 @@ $('#privacy-shred-all-btn')?.addEventListener('click', async () => {
     if (typeof refresh === 'function') await refresh().catch(() => {});
     if (typeof renderOverseerSection === 'function') renderOverseerSection();
     if (typeof renderOverseerEdge === 'function') renderOverseerEdge();
-    settingsFeedback('All local data shredded and database compacted.');
-    toast('All local data permanently shredded.');
+    const incomplete = res.burned !== true || res.partial === true || res.cleared?.tasksSkipped > 0;
+    const message = incomplete
+      ? `Cleanup incomplete: ${(res.failures || []).map(f => f.area).join(', ') || 'some saved data remains'}. Close active work and retry.`
+      : 'Saved activity deleted and database compacted.';
+    settingsFeedback(message, incomplete);
+    toast(message);
   } catch (error) {
     settingsFeedback(error.message, true);
     toast(error.message);
@@ -1967,12 +1978,15 @@ async function installStagedUpdate() {
         }, 250);
       }
     } else {
-      toast(`Opened verified installer for v${res?.version || ''}.`);
+      toast(res?.notice || `Opened verified installer for v${res?.version || ''}.`);
     }
   } catch (error) {
     const msg = error?.message || 'Could not install update.';
     renderUpdateStatus(updateStatusCache, msg);
     toast(msg);
+    if (!$('#settings-dialog')?.open) {
+      void openSettings('general').then(() => $('#settings-updates-card')?.scrollIntoView({ block: 'nearest' }));
+    }
   } finally {
     updateInstallBusy = false;
     if (instBtn) instBtn.disabled = false;
@@ -2501,9 +2515,11 @@ function renderMcpRegistry() {
         <div class="mcp-server-info">
           <strong>${escapeHTML(s.name)}</strong>
           <code>${escapeHTML([s.command, ...(s.args || [])].join(' '))}</code>
+          <small>${escapeHTML(s.needsCredentials ? 'Credentials unavailable — reconnect this server.' : s.credentialStorage === 'session' ? 'Credentials last until app close or Burn Bag. Reconnect after restart.' : s.credentialStorage === 'legacy-file' ? 'Legacy credentials remain in the config file. Enable OS credential storage to migrate them.' : s.credentialStorage === 'keychain' ? 'Credentials stored in the OS credential store.' : 'No saved credentials.')}</small>
         </div>
         <div class="mcp-server-actions">
           <button type="button" class="button button-quiet" data-mcp-probe="${escapeHTML(s.name)}" ${mcpBusy ? 'disabled' : ''}>Test</button>
+          ${s.envKeys?.length ? `<button type="button" class="button button-quiet" data-mcp-reconnect="${escapeHTML(s.name)}" ${mcpBusy ? 'disabled' : ''}>Reconnect</button>` : ''}
           <button type="button" class="button button-quiet" data-mcp-toggle="${escapeHTML(s.name)}" data-mcp-enabled="${s.enabled !== false ? '1' : '0'}" ${mcpBusy ? 'disabled' : ''}>${s.enabled !== false ? 'Disable' : 'Enable'}</button>
           <button type="button" class="button button-quiet" data-mcp-delete="${escapeHTML(s.name)}" ${mcpBusy ? 'disabled' : ''}>Remove</button>
         </div>
@@ -2544,14 +2560,26 @@ async function hydrateG0dCliStatus() {
 $('#mcp-registry-section')?.addEventListener('click', async (event) => {
   const installId = event.target.closest('[data-mcp-install]')?.dataset.mcpInstall;
   const probeName = event.target.closest('[data-mcp-probe]')?.dataset.mcpProbe;
+  const reconnectName = event.target.closest('[data-mcp-reconnect]')?.dataset.mcpReconnect;
   const toggleBtn = event.target.closest('[data-mcp-toggle]');
   const delName = event.target.closest('[data-mcp-delete]')?.dataset.mcpDelete;
   const discoverBtn = event.target.closest('#mcp-discover-btn');
   const installCliBtn = event.target.closest('#cli-install-g0d-btn');
-  if (!installId && !probeName && !toggleBtn && !delName && !discoverBtn && !installCliBtn) return;
+  if (!installId && !probeName && !reconnectName && !toggleBtn && !delName && !discoverBtn && !installCliBtn) return;
   if (mcpBusy) return;
   const fb = $('#mcp-feedback');
   let customPayload = null;
+  if (reconnectName) {
+    const server = mcpRegistryData?.servers?.find(s => s.name === reconnectName);
+    if (!server?.envKeys?.length) return;
+    const env = {};
+    for (const key of server.envKeys) {
+      const value = window.prompt(`Reconnect ${server.name}: enter ${key}`, '');
+      if (value === null || !value.trim()) return;
+      env[key] = value.trim();
+    }
+    customPayload = { env };
+  }
   if (installId && mcpRegistryData?.catalog) {
     const entry = mcpRegistryData.catalog.find(c => c.id === installId);
     if (entry && Array.isArray(entry.envKeys) && entry.envKeys.length) {
@@ -2586,6 +2614,11 @@ $('#mcp-registry-section')?.addEventListener('click', async (event) => {
       if (mcpRegistryData && Array.isArray(res.servers)) mcpRegistryData.servers = res.servers;
       if (fb) fb.textContent = `Connected MCP server "${installId}".`;
       toast(`Connected ${installId} MCP server.`);
+    } else if (reconnectName) {
+      const res = await api(`/api/mcp/servers/${encodeURIComponent(reconnectName)}`, { method: 'PATCH', body: JSON.stringify(customPayload) });
+      if (mcpRegistryData && Array.isArray(res.servers)) mcpRegistryData.servers = res.servers;
+      if (fb) fb.textContent = `Reconnected MCP server "${reconnectName}".`;
+      toast(`Reconnected ${reconnectName} MCP server.`);
     } else if (probeName) {
       if (fb) fb.textContent = `Probing "${probeName}" via stdio JSON-RPC…`;
       const res = await api(`/api/mcp/servers/${encodeURIComponent(probeName)}/probe`, { method: 'POST', body: '{}' });

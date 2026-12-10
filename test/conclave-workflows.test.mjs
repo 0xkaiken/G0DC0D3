@@ -132,14 +132,14 @@ test('guided workflow API, staged execution, pinned routing and durable resume',
     await t.test('Airgap filters the catalog and blocks explicit remote assignments before creating a task', async () => {
       const remote = { ...makeProvider('remote'), id: 'http:remote', baseUrl: 'https://example.com/v1' };
       app.runtime.providers.set(remote.id, remote);
-      app.runtime.updatePrivacy({ localOnly: true });
+      await app.runtime.updatePrivacy({ localOnly: true });
       const meta = await request('/api/conclave/workflows');
       assert.ok(!meta.json.providers.some(p => p.id === remote.id));
       const before = app.runtime.store.listTaskSummaries().length;
       const res = await request('/api/conclave/run', { ...payload, workflowAssignments: { reviewer: remote.id } });
       assert.equal(res.status, 400);
       assert.equal(app.runtime.store.listTaskSummaries().length, before);
-      app.runtime.updatePrivacy({ localOnly: false });
+      await app.runtime.updatePrivacy({ localOnly: false });
     });
   } finally {
     await app.close();

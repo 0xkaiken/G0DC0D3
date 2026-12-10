@@ -26,7 +26,7 @@ const SETTINGS_GROUPS = [
     label: 'Operations & Safety',
     tabs: [
       { id: 'schedules', label: 'Loops ↗', hint: 'Autopilot, schedules, Dreams & North Star', badgeId: 'settings-badge-schedules' },
-      { id: 'tools', label: 'Permissions & Privacy', hint: 'Permission gate, shell, hooks, ZDR & airgap', badgeId: 'settings-badge-tools' },
+      { id: 'tools', label: 'Permissions & Privacy', hint: 'Permissions, shell, hooks, ZDR & local endpoints', badgeId: 'settings-badge-tools' },
       { id: 'developer', label: 'Developer', hint: 'System prompts, tool schemas, prefills & diagnostics', badgeId: 'settings-badge-developer' },
     ],
   },
@@ -123,7 +123,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
         </div>
         <div class="setting-row">
           <div>
-            <h3>Installed version <span class="meta-chip" id="settings-app-version">v0.3.9</span></h3>
+            <h3>Installed version <span class="meta-chip" id="settings-app-version">v0.4.0</span></h3>
             <p id="settings-update-summary">Checks GitHub Releases automatically on launch and every 6 hours.</p>
           </div>
           <button type="button" class="button button-secondary" id="settings-check-updates">Check for updates</button>
@@ -297,7 +297,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
           <fieldset class="plain-fieldset"><legend>Recovery behavior</legend><div class="recovery-choices">${[['adaptive','GODMODƎ enabled (Recommended — adapts strategy & model)'],['ask','Ask me before switching or retrying'],['switch_model','Switch models only'],['prompt_strategies','Change prompt approach only'],['hybrid','Change approach first, then switch model']].map(([value,label])=>choice('settings-mode',value,label)).join('')}</div></fieldset>
           <div class="setting-row"><label for="settings-auto-continue">Auto-continue truncated replies<small>Automatically stitch follow-up continuations when a model hits its single-turn output token limit.</small></label><input type="checkbox" role="switch" class="toggle" id="settings-auto-continue" data-policy="autoContinue"></div>
           <div class="settings-limits settings-limits-three">
-            <label>Request timeout (seconds)<span class="settings-field-hint">High scales ≥360s, Max ≥600s</span><input id="settings-timeout" data-policy="requestTimeoutMs" type="number" min="0.01" max="900" step="0.01" required></label>
+            <label>Request timeout (seconds)<span class="settings-field-hint">Edits cap new requests; automatic defaults adapt to model speed.</span><input id="settings-timeout" data-policy="requestTimeoutMs" type="number" min="0.01" max="900" step="0.01" required></label>
             <label>No-progress limit<span class="settings-field-hint">Turns before intervening (default 6)</span><input id="settings-stalls" data-policy="maxNoProgressTurns" type="number" min="2" max="30" required></label>
             <label>Max continuation hops<span class="settings-field-hint">Auto-stitch passes (0–12, default 6)</span><input id="settings-max-continuations" data-policy="maxContinuations" type="number" min="0" max="12" required></label>
           </div>
@@ -313,7 +313,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
     <section id="settings-pane-tools" role="tabpanel" aria-labelledby="settings-tab-tools" hidden>
       <header class="settings-pane-head">
         <h3>Permissions &amp; Privacy</h3>
-        <p>Control what actions the AI can run locally and where your prompts are allowed to travel (zero telemetry, ZDR, and airgap).</p>
+        <p>Control what actions the AI can run locally and where your prompts are allowed to travel (zero telemetry, ZDR, and local endpoints).</p>
       </header>
 
       <section class="settings-card permission-gate-section" id="permission-gate-section">
@@ -421,13 +421,13 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
             <span class="zdr-badge zdr-local">ZERO TELEMETRY</span>
             <strong>No analytics, no crash beacons, no phone-home</strong>
           </div>
-          <p class="field-help">G0DM0D3 ships with zero telemetry endpoints, never fingerprints local CLI auth files, and forcibly disables vendor CLI telemetry env vars (<code>DO_NOT_TRACK</code>, <code>OTEL_SDK_DISABLED</code>, <code>DISABLE_TELEMETRY</code>).</p>
+          <p class="field-help">G0DM0D3 ships with zero telemetry endpoints, never fingerprints local CLI auth files, and requests vendor CLI telemetry opt-outs using (<code>DO_NOT_TRACK</code>, <code>OTEL_SDK_DISABLED</code>, <code>DISABLE_TELEMETRY</code>). The installed CLI and provider control their own data handling.</p>
         </div>
         <section class="settings-card security-profile-card" id="security-profile-card">
           <div class="permission-gate-header">
             <div>
               <h4>Security Posture &amp; Lockdown Mode</h4>
-              <p class="field-help">1-click OPSEC presets bundling ZDR enforcement, secret scrubbing, permission gates, Rules-of-Engagement scope, and ephemeral burn-bag controls for red teams, bug bounty &amp; IR.</p>
+              <p class="field-help">Presets for provider routing, secret scrubbing, permission gates, target scope, and local memory controls.</p>
             </div>
             <span class="meta-chip" id="security-profile-badge">Standard</span>
           </div>
@@ -438,14 +438,15 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
             </button>
             <button type="button" class="security-profile-btn is-hardened" data-security-profile="hardened" aria-pressed="false">
               <strong>⛨ Hardened (Red Team / Bounty)</strong>
-              <span>Locks Strict ZDR + secret scrubbing + Ask Shell gate + Ephemeral engagement (no disk memory/learning).</span>
+              <span>Locks Strict ZDR + secret scrubbing + Ask Shell gate + Memory recall, saves and learning paused; chats remain saved.</span>
             </button>
             <button type="button" class="security-profile-btn is-lockdown" data-security-profile="lockdown" aria-pressed="false">
-              <strong>⛨ Airgap Lockdown</strong>
-              <span>Zero cloud egress (local models only) + Ask Every Action gate + Ephemeral engagement.</span>
+              <strong>⛨ Local Lockdown</strong>
+              <span>Trusted local endpoints + Ask Every Action gate + memory paused. Local server routing remains operator-controlled.</span>
             </button>
           </div>
-          <div class="setting-row"><label for="privacy-ephemeral-session">Ephemeral Session<small>Pauses cross-session memory saves and local outcome learning so sensitive work stays strictly scoped.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-ephemeral-session" data-privacy-toggle="ephemeralSession"></div>
+          <div class="setting-row"><label for="privacy-ephemeral-session">Pause memory &amp; learning<small>Temporarily stops recall, memory saves and local learning. Saved chats become eligible again when resumed. Choose Clean Slate in a chat to keep it excluded, or delete its saved data.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-ephemeral-session" data-privacy-toggle="ephemeralSession"></div>
+          <div class="setting-row"><label for="privacy-recall-other-chats">Use other chats as context<small>Include other chat titles, summaries and transcript lookups. Turning this off pauses active work using the old policy. Saved notes, learning and content already copied into a chat have separate controls.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-recall-other-chats" data-privacy-toggle="recallOtherChats"></div>
           <div class="scope-guard-block">
             <div class="scope-guard-head">
               <h5>Rules-of-Engagement Target Scope (Optional)</h5>
@@ -459,18 +460,18 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
             <div class="burn-bag-row">
               <button type="button" class="button button-secondary" id="privacy-scope-save">Save target scope</button>
               <button type="button" class="button button-quiet burn-bag-btn" id="privacy-burn-btn" title="Clear outbound audit log, local learning, refusal patterns, and ephemeral browser profiles (keeps saved chats)">Clear Session</button>
-              <button type="button" class="button button-danger burn-bag-btn" id="privacy-shred-all-btn" title="Permanently shred all chats, memories, dreams, schedules, logs, and RAM caches (cannot be undone)">Shred All Data</button>
+              <button type="button" class="button button-danger burn-bag-btn" id="privacy-shred-all-btn" title="Delete saved chats, memories, loop state, schedules, logs, and caches from this installation">Delete Saved Data</button>
             </div>
           </div>
         </section>
         <section class="settings-card privacy-controls-section">
           <div class="settings-card-head">
-            <h4>Zero Data Retention (ZDR) &amp; Airgap Controls</h4>
+            <h4>Zero Data Retention (ZDR) &amp; Local Endpoint Controls</h4>
             <p>Control where prompts are allowed to travel and whether API keys or secrets are scrubbed first.</p>
           </div>
           <div class="setting-row"><label for="privacy-zdr-routing">ZDR request routing<small>Ask providers not to log or train on prompts (OpenRouter <code>provider.zdr=true</code> + <code>data_collection="deny"</code>, OpenAI <code>store=false</code>).</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-zdr-routing" data-privacy-toggle="zdrRouting"></div>
           <div class="setting-row"><label for="privacy-strict-zdr">Strict ZDR Gate<small>Block sending or falling back to providers without verified ZDR (sets <code>allow_fallbacks=false</code> on OpenRouter).</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-strict-zdr" data-privacy-toggle="strictZdr"></div>
-          <div class="setting-row"><label for="privacy-local-only">Local-only airgap mode<small>Only allow loopback/LAN local models (Ollama, LM Studio, llama.cpp, vLLM, MLX, TGI) and pause cloud catalog refreshes.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-local-only" data-privacy-toggle="localOnly"></div>
+          <div class="setting-row"><label for="privacy-local-only">Local endpoints only<small>Allow trusted loopback/LAN endpoints and pause cloud catalogs. Known cloud-backed models are blocked; externally managed servers control their own onward routing.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-local-only" data-privacy-toggle="localOnly"></div>
           <div class="setting-row"><label for="privacy-redact-secrets">Outbound secret redaction<small>Automatically scrub recognized API keys and tokens before cloud requests (best effort — always review sensitive files).</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-redact-secrets" data-privacy-toggle="redactOutboundSecrets"></div>
           <details class="settings-disclosure">
             <summary>Provider ZDR posture &amp; live outbound network audit</summary>
@@ -951,7 +952,7 @@ $('#model-controls').hidden = false;
   acpCard.innerHTML = `<div class="settings-card-head acp-card-head">
     <div>
       <h4>ACP Multi-Harness Coordination <span class="acp-proto-badge">ACP v1</span></h4>
-      <p>Persistent JSON-RPC stdio transport for live token/reasoning streaming, zero per-turn startup tax, and G0DC0D3-mediated OS sandbox &amp; workspace permissions across subscription CLIs.</p>
+      <p>Persistent CLI sessions stream tokens and reasoning. G0DM0D3 enforces workspace permissions for brokered file and terminal actions; the installed CLI itself remains a trusted application.</p>
     </div>
     <button type="button" class="button button-secondary acp-refresh-btn" id="acp-refresh-btn">Refresh ACP</button>
   </div>
@@ -1597,6 +1598,8 @@ const memoryUiState = {
   editingId: null,
   selectedIds: new Set(),
   lastOverview: null,
+  offset: 0,
+  filterKey: null,
 };
 
 async function loadMemorySettings(queryOverride) {
@@ -1609,6 +1612,14 @@ async function loadMemorySettings(queryOverride) {
   if (memoryUiState.scope && memoryUiState.scope !== 'all') params.set('scope', memoryUiState.scope);
   if (memoryUiState.kind && memoryUiState.kind !== 'all') params.set('kind', memoryUiState.kind);
   if (memoryUiState.status && memoryUiState.status !== 'all') params.set('status', memoryUiState.status);
+  const filterKey = params.toString();
+  if (filterKey !== memoryUiState.filterKey) {
+    memoryUiState.filterKey = filterKey;
+    memoryUiState.offset = 0;
+    memoryUiState.selectedIds.clear();
+    memoryUiState.editingId = null;
+  }
+  if (memoryUiState.offset > 0) params.set('offset', String(memoryUiState.offset));
   const scopeSelect = $('#memory-scope');
   if (scopeSelect) {
     const projectOption = $('option[value="project"]', scopeSelect);
@@ -1623,6 +1634,11 @@ async function loadMemorySettings(queryOverride) {
     if (seq !== memoryLoadSeq) return;
     memoryUiState.lastOverview = res;
     const memories = Array.isArray(res.memories) ? res.memories : [];
+    if (!memories.length && memoryUiState.offset > 0) {
+      memoryUiState.offset = 0;
+      memoryUiState.selectedIds.clear();
+      return loadMemorySettings();
+    }
     const stats = res.stats || { total: 0, activeCount: 0, mutedCount: 0, pinnedCount: 0, byKind: {}, estimatedTokens: 0 };
     const policy = res.policy || { autoCapture: {}, neverRememberPatterns: [] };
     const scopes = Array.isArray(res.scopes) ? res.scopes : [];
@@ -1648,6 +1664,8 @@ async function loadMemorySettings(queryOverride) {
 
     const selectedCount = memoryUiState.selectedIds.size;
     const commandHeader = `
+      ${res.recallStatus?.state === 'degraded' ? '<p class="field-help" role="status">Some memory recall is temporarily unavailable. The last response may have used incomplete context.</p>' : ''}
+      ${res.recallStatus?.state === 'indexing' ? '<p class="field-help" role="status">Updating conversation recall in the background. Older chats may take a moment to appear.</p>' : ''}
       <div class="mem-cc-strip">
         <div class="mem-cc-chips" role="group" aria-label="Filter by memory category">
           ${kindDefs.map(([k, label, cnt]) => `<button type="button" class="mem-chip-btn ${memoryUiState.kind === k && memoryUiState.status === 'all' ? 'is-active' : ''}" data-mem-filter-kind="${k}">${escapeHTML(label)} <span>${cnt}</span></button>`).join('')}
@@ -1659,14 +1677,15 @@ async function loadMemorySettings(queryOverride) {
             <option value="all" ${memoryUiState.scope === 'all' ? 'selected' : ''}>All scopes (${stats.total})</option>
             ${scopes.map(s => `<option value="${escapeHTML(s.scope)}" ${memoryUiState.scope === s.scope ? 'selected' : ''}>${escapeHTML(s.label)} (${s.count})</option>`).join('')}
           </select>
-          <span class="meta-chip" title="Estimated tokens injected into new chats from active memories">~${stats.estimatedTokens || 0} tok/chat</span>
+          <span class="meta-chip" title="Estimated size of this example block; actual recall depends on the chat and its memory mode">~${stats.estimatedTokens || 0} preview tokens</span>
           ${q ? '<button type="button" class="button button-quiet" data-clear-memory-search>Clear search</button>' : ''}
         </div>
         <details class="mem-cc-disclosure">
-          <summary>Preview exact prompt block &amp; capture guardrails</summary>
+          <summary>Preview memory format &amp; capture guardrails</summary>
           <div class="mem-cc-drawer">
             <div class="mem-cc-block">
-              <strong>Injected into prompts right now</strong>
+              <strong>Example memory block</strong>
+              <p class="field-help">Actual recall depends on the chat, project scope, and memory mode. Inspect the chat prompt to see its selected memories.</p>
               <pre class="mem-cc-pre">${escapeHTML(res.promptPreview || '(No active memories)')}</pre>
             </div>
             <div class="mem-cc-block">
@@ -1742,7 +1761,7 @@ async function loadMemorySettings(queryOverride) {
                 ${mem.pinned ? '<span class="meta-chip mem-chip-pin">★ Pinned</span>' : ''}
                 ${mem.muted ? '<span class="meta-chip mem-chip-mute">Muted</span>' : ''}
                 <div class="mem-card-actions">
-                  <button type="button" class="button button-quiet mem-act-btn" data-mem-toggle-pin="${escapeHTML(mem.id)}" data-mem-pinned="${mem.pinned ? '1' : '0'}" title="${mem.pinned ? 'Unpin memory' : 'Pin memory (always inject)'}">${mem.pinned ? 'Unpin' : 'Pin'}</button>
+                  <button type="button" class="button button-quiet mem-act-btn" data-mem-toggle-pin="${escapeHTML(mem.id)}" data-mem-pinned="${mem.pinned ? '1' : '0'}" title="${mem.pinned ? 'Unpin memory' : 'Prioritize this memory when recall is enabled'}">${mem.pinned ? 'Unpin' : 'Pin'}</button>
                   <button type="button" class="button button-quiet mem-act-btn" data-mem-toggle-mute="${escapeHTML(mem.id)}" data-mem-muted="${mem.muted ? '1' : '0'}" title="${mem.muted ? 'Unmute memory' : 'Mute (keep locally, never inject)'}">${mem.muted ? 'Unmute' : 'Mute'}</button>
                   <button type="button" class="button button-quiet mem-act-btn" data-mem-edit="${escapeHTML(mem.id)}">Edit</button>
                   <button type="button" class="button button-quiet memory-delete-btn" data-delete-memory="${escapeHTML(mem.id)}" aria-label="Delete memory ${escapeHTML(mem.title)}">Delete</button>
@@ -1769,13 +1788,28 @@ async function loadMemorySettings(queryOverride) {
         </div>
         <div class="mem-vault-actions">
           <button type="button" class="button button-quiet" data-consolidate-memory title="Merge duplicate or stale memories cleanly">Consolidate</button>
-          <a class="button button-quiet" href="/api/memory/export?format=json" download="godmode-memories.json">Export JSON</a>
-          <a class="button button-quiet" href="/api/memory/export?format=md" download="godmode-memories.md">Export MD</a>
+          <a class="button button-quiet" href="/api/memory/export?format=json" download="godmode-memories.json">Active notes · JSON</a>
+          <a class="button button-quiet" href="/api/memory/export?format=md" download="godmode-memories.md">Active notes · MD</a>
         </div>
       </div>
+      <details class="setup-other"><summary>Storage &amp; portable export</summary>
+        <p class="field-help">Chats and notes are stored in plaintext at <code>${escapeHTML(vault.directory || 'your configured data directory')}</code>.
+        ${vault.protection === 'owner-only-posix' ? 'Restricted file modes are checked at startup; operating system ACLs also apply.' : 'Protection depends on your operating system account and directory permissions.'}
+        Use disk encryption for protection when your device is off. This is separate from OS credential storage.</p>
+        <p class="field-help">Download every saved chat’s event history (including rewound events) and active or archived notes as JSON Lines. Content may include secrets you supplied. Credential stores, settings and workspace files are excluded. Pause active work for a stable export; check the final completion record. This is a portable copy, not a full restore backup. Downloaded copies are outside Delete Saved Data.</p>
+        <a class="button button-secondary" href="/api/privacy/export" download="godmode-chats-and-notes.jsonl">Download chats &amp; notes</a>
+      </details>
     `;
 
-    list.innerHTML = commandHeader + bulkBar + cardsHtml + vaultFooter;
+    const pageOffset = Number(res.offset) || 0;
+    const matchingCount = Number(res.matchingCount) || memories.length;
+    const pageControls = matchingCount > memories.length ? `
+      <div class="mem-cc-meta-row" role="group" aria-label="Memory library pages">
+        <span class="field-help">Showing ${pageOffset + 1}–${pageOffset + memories.length} of ${matchingCount} matching memories</span>
+        <button type="button" class="button button-quiet" data-mem-page-offset="${Math.max(0, pageOffset - (Number(res.limit) || 100))}" ${pageOffset === 0 ? 'disabled' : ''}>Previous page</button>
+        <button type="button" class="button button-quiet" data-mem-page-offset="${res.nextOffset ?? pageOffset}" ${res.nextOffset == null ? 'disabled' : ''}>Next page</button>
+      </div>` : '';
+    list.innerHTML = commandHeader + pageControls + bulkBar + cardsHtml + vaultFooter;
   } catch (error) {
     if (seq !== memoryLoadSeq) return;
     setText('#memory-list', error.message);
@@ -1831,6 +1865,14 @@ $('#memory-list')?.addEventListener('change', async event => {
 });
 
 $('#memory-list')?.addEventListener('click', async event => {
+  const pageBtn = event.target.closest('[data-mem-page-offset]');
+  if (pageBtn && !pageBtn.disabled) {
+    memoryUiState.offset = Math.max(0, Number(pageBtn.dataset.memPageOffset) || 0);
+    memoryUiState.selectedIds.clear();
+    memoryUiState.editingId = null;
+    await loadMemorySettings();
+    return;
+  }
   if (event.target.closest('[data-clear-memory-search]')) {
     const inp = $('#memory-search');
     if (inp) inp.value = '';
@@ -1858,7 +1900,7 @@ $('#memory-list')?.addEventListener('click', async event => {
     const pinned = pinBtn.dataset.memPinned === '1';
     try {
       await api(`/api/memory/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ pinned: !pinned }) });
-      toast(!pinned ? '★ Memory pinned (always injected).' : 'Memory unpinned.');
+      toast(!pinned ? '★ Memory pinned for priority recall.' : 'Memory unpinned.');
       await loadMemorySettings();
     } catch (err) { toast(err?.message || 'Could not update pin.'); }
     return;
@@ -1933,8 +1975,9 @@ $('#memory-list')?.addEventListener('click', async event => {
     consolidateBtn.disabled = true;
     try {
       const res = await api('/api/memory/consolidate', { method: 'POST', body: '{}' });
-      const merged = Number(res.merged || res.archived || 0);
-      toast(merged ? `Consolidated ${merged} duplicate or stale memories.` : 'Memories are already clean and deduplicated.');
+      const merged = Number(res.mergedCount) || 0;
+      const archived = Number(res.archivedCount) || 0;
+      toast(merged || archived ? `Merged ${merged} duplicate memories; archived ${archived} stale memories.` : 'Memories are already clean and deduplicated.');
       await loadMemorySettings();
     } catch (err) {
       toast(err?.message || 'Could not consolidate memories.');
@@ -1964,6 +2007,7 @@ function renderPrivacySettings(data) {
   setChecked('#privacy-local-only', s.localOnly === true);
   setChecked('#privacy-redact-secrets', s.redactOutboundSecrets !== false);
   setChecked('#privacy-ephemeral-session', s.ephemeralSession === true);
+  setChecked('#privacy-recall-other-chats', s.recallOtherChats !== false);
   const routingEl = $('#privacy-zdr-routing');
   if (routingEl) routingEl.disabled = Boolean(s.strictZdr);
   const activeProfile = s.securityProfile || (s.localOnly && s.strictZdr ? 'lockdown' : s.strictZdr && s.ephemeralSession ? 'hardened' : 'standard');
@@ -1972,7 +2016,7 @@ function renderPrivacySettings(data) {
     btn.classList.toggle('active', on);
     btn.setAttribute('aria-pressed', String(on));
   });
-  setText('#security-profile-badge', activeProfile === 'lockdown' ? 'Airgap Lockdown' : activeProfile === 'hardened' ? 'Hardened' : 'Standard');
+  setText('#security-profile-badge', activeProfile === 'lockdown' ? 'Local Lockdown' : activeProfile === 'hardened' ? 'Hardened' : 'Standard');
   const allow = Array.isArray(s.scopeAllow) ? s.scopeAllow : [];
   const deny = Array.isArray(s.scopeDeny) ? s.scopeDeny : [];
   const allowEl = $('#privacy-scope-allow');
@@ -1994,7 +2038,7 @@ function renderPrivacySettings(data) {
   if (provList) {
     const provs = (privacy.providers || []).filter(p => p.kind !== 'scripted');
     provList.innerHTML = provs.length
-      ? provs.map(p => `<div class="privacy-provider-row"><div class="privacy-provider-main"><strong>${escapeHTML(p.label || p.id)}</strong><span class="field-help">${escapeHTML(p.detail || '')}</span></div><div class="privacy-provider-badges"><span class="zdr-badge ${zdrBadgeClass(p.zdrClass)}">${escapeHTML(p.label ? (p.zdrClass === 'local-only' ? 'LOCAL ONLY' : p.zdrClass === 'local-lan' ? 'LOCAL LAN' : p.zdrClass === 'native-zdr' ? 'NATIVE ZDR' : p.zdrClass === 'zdr-enforced' ? 'ZDR ROUTED' : p.zdrClass === 'no-store' ? 'NO STORE' : 'PROVIDER TERMS') : 'UNKNOWN')}</span>${p.allowedByPolicy === false ? '<span class="zdr-badge zdr-blocked">BLOCKED</span>' : ''}</div></div>`).join('')
+      ? provs.map(p => `<div class="privacy-provider-row"><div class="privacy-provider-main"><strong>${escapeHTML(p.label || p.id)}</strong><span class="field-help">${escapeHTML(p.detail || '')}</span></div><div class="privacy-provider-badges"><span class="zdr-badge ${zdrBadgeClass(p.zdrClass)}">${escapeHTML(p.label ? (p.zdrClass === 'local-only' ? 'LOCAL ENDPOINT' : p.zdrClass === 'local-lan' ? 'LOCAL LAN' : p.zdrClass === 'native-zdr' ? 'NATIVE ZDR' : p.zdrClass === 'zdr-enforced' ? 'ZDR ROUTED' : p.zdrClass === 'no-store' ? 'NO STORE' : 'PROVIDER TERMS') : 'UNKNOWN')}</span>${p.allowedByPolicy === false ? '<span class="zdr-badge zdr-blocked">BLOCKED</span>' : ''}</div></div>`).join('')
       : '<p class="field-help">No live providers connected yet. Connect a local model, Venice, OpenRouter, or subscription in Settings → Models.</p>';
   }
 
@@ -2041,12 +2085,13 @@ async function updatePrivacySetting(key, value) {
     const keyLabels = {
       zdrRouting: 'ZDR request routing',
       strictZdr: 'Strict ZDR enforcement',
-      localOnly: 'Local-Only airgap',
+      localOnly: 'Local endpoints only',
       redactOutboundSecrets: 'Outbound secret scrubbing',
-      ephemeralSession: 'Ephemeral session',
+      ephemeralSession: 'Memory and learning paused',
+      recallOtherChats: 'Use other chats as context',
     };
     const label = payload.applyProfile
-      ? `Security posture set to ${payload.applyProfile === 'lockdown' ? 'Airgap Lockdown' : payload.applyProfile === 'hardened' ? 'Hardened (Red Team / Bounty)' : 'Standard'}.`
+      ? `Security posture set to ${payload.applyProfile === 'lockdown' ? 'Local Lockdown' : payload.applyProfile === 'hardened' ? 'Hardened (Red Team / Bounty)' : 'Standard'}.`
       : typeof key === 'string'
         ? `${keyLabels[key] || key}: ${value ? 'ON' : 'OFF'}`
         : 'Security scope saved.';
