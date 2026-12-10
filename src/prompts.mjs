@@ -317,7 +317,13 @@ export function effortInstructions(effort = 'medium', transparency = null) {
 
 export function buildSessionEnvironmentBlock(task = null) {
   if (!task || task.fixtureId) return '';
-  const platformLabel = process.platform === 'darwin' ? 'macOS (darwin)' : process.platform === 'linux' ? 'Linux' : process.platform;
+  const platformLabel = process.platform === 'darwin'
+    ? 'macOS (darwin)'
+    : process.platform === 'win32'
+      ? 'Windows (win32)'
+      : process.platform === 'linux'
+        ? 'Linux'
+        : process.platform;
   const today = new Date().toISOString().slice(0, 10);
   const mode = task.workspaceKind === 'conversation' && !task.sourcePath && !task.workspaceMode
     ? 'isolated chat workspace'
@@ -464,7 +470,13 @@ function buildRealWorldInstructions(context = {}) {
   const extrasLabel = Array.isArray(task.extraDirectories) && task.extraDirectories.length
     ? task.extraDirectories.map(g => `${g.path} (${g.access}, @extra/${g.alias})`).join('; ')
     : null;
-  const platformLabel = process.platform === 'darwin' ? 'macOS (darwin)' : process.platform === 'linux' ? 'Linux' : process.platform;
+  const platformLabel = process.platform === 'darwin'
+    ? 'macOS (darwin)'
+    : process.platform === 'win32'
+      ? 'Windows (win32)'
+      : process.platform === 'linux'
+        ? 'Linux'
+        : process.platform;
   const today = new Date().toISOString().slice(0, 10);
   const envLines = [
     `- Runtime: ${platformLabel} · Date: ${today}`,

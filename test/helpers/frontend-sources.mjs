@@ -41,26 +41,26 @@ export async function readConclaveBundleJs() {
   const parts = await Promise.all(
     CONCLAVE_JS_MODULES.map(f => fs.readFile(path.join(PUBLIC_DIR, f), 'utf8'))
   );
-  return parts.join('\n');
+  return parts.join('\n').replace(/\r\n/g, '\n');
 }
 
 export async function readSettingsBundleJs() {
   const parts = await Promise.all(
     SETTINGS_JS_MODULES.map(f => fs.readFile(path.join(PUBLIC_DIR, f), 'utf8'))
   );
-  return parts.join('\n');
+  return parts.join('\n').replace(/\r\n/g, '\n');
 }
 
 export async function readAppBundleJs() {
   const parts = await Promise.all(
     APP_JS_MODULES.map(f => fs.readFile(path.join(PUBLIC_DIR, f), 'utf8'))
   );
-  return parts.join('\n');
+  return parts.join('\n').replace(/\r\n/g, '\n');
 }
 
 export async function readWorkspaceBundleCss() {
   const parts = await Promise.all(
     WORKSPACE_CSS_MODULES.map(f => fs.readFile(path.join(PUBLIC_DIR, f), 'utf8'))
   );
-  return parts.join('\n');
+  return parts.join('\n').replace(/\r\n/g, '\n');
 }

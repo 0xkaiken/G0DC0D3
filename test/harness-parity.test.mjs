@@ -104,9 +104,9 @@ test('Cross-session persistent memory: FTS5 search, upsert, punctuation safety, 
     assert.equal(punctSearch.memories.length >= 1, true);
     assert.equal(punctSearch.memories[0].title, 'API Auth');
 
-    // Human-auditable memory.md exists with 0o600 perms
+    // Human-auditable memory.md exists with 0o600 perms (POSIX)
     const mdStat = await fs.stat(mem.memoryFile);
-    assert.equal(mdStat.mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(mdStat.mode & 0o777, 0o600);
     const mdText = await fs.readFile(mem.memoryFile, 'utf8');
     assert.match(mdText, /Build System|build system/);
     assert.match(mdText, /API Auth/);

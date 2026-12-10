@@ -8,29 +8,37 @@ import { neutralizeRepoGitConfigFlags } from './git.mjs';
 import { patchRequestBody } from './providers.mjs';
 import { prepareOutboundRequest } from './privacy.mjs';
 import { runCommand } from './runner.mjs';
+import { falseCommandPath, nullDevicePath, pathsEqual, requireGitBinary } from './win-native.mjs';
 
-async function git(cwd, args, input) {
+const NULL_DEV = nullDevicePath();
+const FALSE_CMD = falseCommandPath();
+
+const gitProject = (project, args, input) => git(project.root, args, input, [project.repository]);
+
+async function git(cwd, args, input, sourceRoots = []) {
+  const gitBinary = requireGitBinary(cwd, sourceRoots);
   const extraFlags = cwd ? await neutralizeRepoGitConfigFlags(cwd) : [];
   return new Promise((resolve, reject) => {
     const child = execFile(
-      '/usr/bin/git',
+      gitBinary,
       [
-        '-c', 'core.hooksPath=/dev/null',
+        '-c', `core.hooksPath=${NULL_DEV}`,
         '-c', 'core.fsmonitor=false',
         '-c', 'core.pager=cat',
         '-c', 'diff.external=',
-        '-c', 'core.attributesfile=/dev/null',
-        '-c', 'core.sshCommand=/usr/bin/false',
+        '-c', `core.attributesfile=${NULL_DEV}`,
+        '-c', `core.sshCommand=${FALSE_CMD}`,
         ...extraFlags,
         '--literal-pathspecs',
         ...args,
       ],
       {
         cwd,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: NULL_DEV },
         encoding: 'utf8',
         timeout: 60000,
         maxBuffer: 16 * 1024 * 1024,
+        windowsHide: true,
       },
       (error, stdout, stderr) =>
         error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout),
@@ -62,18 +70,24 @@ const mediaTypes = {
 };
 const conflict = (message) => Object.assign(new Error(message), { status: 409 });
 
-async function readSelected({ root, createdFiles = [] }, name) {
+async function readSelected({ root, repository, createdFiles = [] }, name) {
   if (
     typeof name !== 'string' ||
     !name ||
     name.includes('\0') ||
+    (process.platform === 'win32' && /[\\:]/.test(name)) ||
     name.split('/').some((part) => !part || ['.', '..', '.git', '.g0dc0d3'].includes(part.toLowerCase()))
   )
     throw new Error('Choose a tracked file.');
-  const tracked = await git(root, ['ls-files', '--cached', '-z', '--', name]);
+  const tracked = await git(root, ['ls-files', '--cached', '-z', '--', name], undefined, [repository]);
   if (tracked !== name + '\0' && !createdFiles.includes(name)) throw new Error('Choose one tracked file.');
   const target = path.join(root, name);
-  if ((await fs.realpath(target)) !== target)
+  if (process.platform === 'win32') {
+    for (let entry = target; entry !== path.dirname(entry); entry = path.dirname(entry)) {
+      if ((await fs.lstat(entry)).isSymbolicLink()) throw new Error('Linked files are unavailable for preview.');
+    }
+  }
+  if (!pathsEqual(await fs.realpath(target), target))
     throw new Error('Linked files are unavailable for preview.');
   const stat = await fs.lstat(target);
   if (!stat.isFile()) throw new Error('Choose a regular tracked file.');
@@ -83,12 +97,12 @@ async function readSelected({ root, createdFiles = [] }, name) {
   return bytes;
 }
 
-async function checkNewPath(root, name) {
+async function checkNewPath(root, name, repository) {
   if (typeof name !== 'string' || name.length > 1024 || /[\u0000-\u001f\u007f]/.test(name) ||
       name.split('/').some(part => ['.git', '.g0dc0d3'].includes(part.toLowerCase())))
     throw new Error('Enter a repository-relative path for the new file.');
   const { stat } = await scopedPath(root, name, { writing: true, withStat: true });
-  if (stat || await git(root, ['ls-files', '--cached', '-z', '--', name]))
+  if (stat || await git(root, ['ls-files', '--cached', '-z', '--', name], undefined, [repository]))
     throw conflict('This path already exists or is tracked: ' + name);
 }
 
@@ -205,7 +219,7 @@ export class WorktreeProjects {
   }
   async inspect(id) {
     const project = this.get(id);
-    const files = (await git(project.root, ['ls-files', '-z'])).split('\0').filter(Boolean);
+    const files = (await gitProject(project, ['ls-files', '-z'])).split('\0').filter(Boolean);
     for (const name of project.createdFiles || []) {
       if (!files.includes(name) && (await fs.lstat(path.join(project.root, name)).catch(() => null))?.isFile()) files.push(name);
     }
@@ -250,7 +264,7 @@ export class WorktreeProjects {
     this.jobs.set(id, job);
     try {
       job.promise = (async () => {
-        if (checkBranch && (await git(project.root, ['symbolic-ref', '--short', 'HEAD'])).trim() !== project.branch)
+        if (checkBranch && (await gitProject(project, ['symbolic-ref', '--short', 'HEAD'])).trim() !== project.branch)
           throw conflict('The worktree branch changed. Open the intended branch first.');
         return fn(project, controller.signal);
       })();
@@ -264,11 +278,11 @@ export class WorktreeProjects {
       throw new Error('The model did not return a usable Git diff.');
     if (/^(?:rename |copy |old mode |new mode |deleted file mode |GIT binary patch|Binary files )/m.test(patch))
       throw new Error('Choose text edits or requested new files.');
-    const stats = await git(project.root, ['apply', '--numstat', '-z', '--recount', '-'], patch);
+    const stats = await gitProject(project, ['apply', '--numstat', '-z', '--recount', '-'], patch);
     const paths = stats.split('\0').filter(Boolean).map(line => line.replace(/^\d+\t\d+\t/, ''));
     if (!paths.length || paths.some(name => !inputs.some(input => input.path === name)))
       throw new Error('The patch changes a file outside the selection.');
-    const summary = await git(project.root, ['-c', 'core.quotePath=false', 'apply', '--summary', '--recount', '-'], patch);
+    const summary = await gitProject(project, ['-c', 'core.quotePath=false', 'apply', '--summary', '--recount', '-'], patch);
     // Git classifies creations and reports their mode even if optional headers were omitted.
     const prefix = ' create mode 100644 ';
     const requested = inputs.filter(i => i.hash === null && paths.includes(i.path));
@@ -279,7 +293,7 @@ export class WorktreeProjects {
       if (!requested.some(i => name === i.path || name === JSON.stringify(i.path)))
         throw new Error('Select the new file path before generating.');
     }
-    await git(project.root, ['apply', '--check', '--recount', '-'], patch);
+    await gitProject(project, ['apply', '--check', '--recount', '-'], patch);
     return paths;
   }
   async prepare(project, { objective, files = [], newFiles = [], providerIds, parameters }) {
@@ -306,7 +320,7 @@ export class WorktreeProjects {
       inputs.push({ path: name, hash: sha256(data) });
     }
     for (const name of newFiles) {
-      await checkNewPath(project.root, name);
+      await checkNewPath(project.root, name, project.repository);
       inputs.push({ path: name, hash: null });
     }
     for (const model of models) {
@@ -335,7 +349,7 @@ export class WorktreeProjects {
       project.review = {
         buildId: randomUUID(), objective: input.objective, inputs, providerIds: request.providerIds, parameters: input.parameters,
         intentId: project.chatId ? this.store.getTask(project.chatId)?.codeIntent?.id : undefined,
-        base: (await git(project.root, ['rev-parse', 'HEAD'])).trim(), fingerprint: preview.fingerprint,
+        base: (await gitProject(project, ['rev-parse', 'HEAD'])).trim(), fingerprint: preview.fingerprint,
       };
       project.candidates = models.map(model => ({ id: randomUUID(), providerId: model.id, provider: model.label || model.id }));
       this.jobs.get(id).building = true;
@@ -366,15 +380,15 @@ export class WorktreeProjects {
         if (project.review.applied === candidateId) return project;
         throw conflict('A candidate from this build has already been applied.');
       }
-      if ((await git(project.root, ['rev-parse', 'HEAD'])).trim() !== project.review.base)
+      if ((await gitProject(project, ['rev-parse', 'HEAD'])).trim() !== project.review.base)
         throw conflict('The worktree HEAD changed. Generate a fresh proposal.');
       for (const input of project.review.inputs) {
-        if (input.hash === null) { await checkNewPath(project.root, input.path); continue; }
+        if (input.hash === null) { await checkNewPath(project.root, input.path, project.repository); continue; }
         if (sha256(await readSelected(project, input.path)) !== input.hash)
           throw conflict('The selected files changed. Generate a fresh proposal.');
       }
       const paths = await this.checkPatch(project, candidate.patch, project.review.inputs);
-      await git(project.root, ['apply', '--recount', '-'], candidate.patch);
+      await gitProject(project, ['apply', '--recount', '-'], candidate.patch);
       const created = project.review.inputs.filter(i => i.hash === null && paths.includes(i.path)).map(i => i.path);
       if (created.length) project.createdFiles = [...new Set([...(project.createdFiles || []), ...created])];
       project.review.applied = candidateId;

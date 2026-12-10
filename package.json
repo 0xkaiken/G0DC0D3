@@ -19,6 +19,7 @@
   },
   "scripts": {
     "desktop:build": "sh scripts/build-macos.sh",
+    "desktop:build:win": "pwsh -File scripts/build-windows.ps1",
     "package:macos": "sh scripts/package-macos.sh",
     "package:linux": "sh scripts/package-linux.sh",
     "package:windows": "pwsh -File scripts/package-windows.ps1",

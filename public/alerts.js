@@ -4,12 +4,13 @@
   const STORAGE_KEY = 'g0dc0d3.alerts.v1';
   const LEGACY_QOL_KEY = 'g0dc0d3.qol.v1';
 
+  const IS_WIN = typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent || '');
   const SOUND_PACKS = Object.freeze([
     { id: 'glass', label: 'Crystal Glass', hint: 'Clean harmonic chime' },
     { id: 'synth', label: 'Warm Synth', hint: 'Warm polyphonic chord' },
     { id: 'minimal', label: 'Studio Tap', hint: 'Soft, low-profile pulse' },
     { id: 'retro', label: 'Retro 8-bit', hint: 'Crisp chiptune arpeggio' },
-    { id: 'system', label: 'macOS System', hint: 'Native macOS NSSound (falls back in browser)' },
+    { id: 'system', label: IS_WIN ? 'Windows System' : 'System Sound', hint: IS_WIN ? 'Native Windows SystemSounds (falls back in browser)' : 'Native OS sound (falls back in browser)' },
   ]);
   const PACK_IDS = new Set(SOUND_PACKS.map(p => p.id));
 

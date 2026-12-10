@@ -49,7 +49,10 @@ test('reframe: plain conversations never receive coding-harness or repo.write wr
 });
 
 test('workspaces: previewWorkspace blocks OS system directories cleanly without EACCES leak', async () => {
-  for (const dir of ['/etc', '/usr']) {
+  const sysDirs = process.platform === 'win32'
+    ? [process.env.SystemRoot || 'C:\\Windows', process.env.ProgramFiles || 'C:\\Program Files']
+    : ['/etc', '/usr'];
+  for (const dir of sysDirs) {
     await assert.rejects(
       () => previewWorkspace(dir),
       err => {

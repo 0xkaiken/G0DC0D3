@@ -1008,7 +1008,7 @@
     renderAll();
     if (!motionReduced()) {
       demoTimer = setInterval(() => {
-        if (!demoMode || !isOpenState) return;
+        if (!demoMode || !isOpenState || replayPlaying) return;
         tick += 1;
         data = buildDemoState(tick);
         renderAll();

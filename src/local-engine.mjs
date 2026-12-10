@@ -12,6 +12,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
+import { killProcessTree, resolveSpawnTarget } from './win-native.mjs';
 import { promisify } from 'node:util';
 import { normalizeHuggingFaceRef } from './local-providers.mjs';
 import receiptSchema from './local-engine-receipt.schema.json' with { type: 'json' };
@@ -107,7 +108,7 @@ function isExecutableFile(p) {
   if (!p) return false;
   try {
     if (!statSync(p).isFile()) return false;
-    accessSync(p, fsConstants.X_OK);
+    accessSync(p, process.platform === 'win32' ? fsConstants.R_OK : fsConstants.X_OK);
     return true;
   } catch {
     return false;
@@ -119,8 +120,20 @@ export function detectLlamaServerBinary({ dataDir, env = process.env } = {}) {
   const candidates = [];
   if (env?.G0D_LLAMA_SERVER) candidates.push(env.G0D_LLAMA_SERVER);
   if (dataDir) candidates.push(path.join(dataDir, 'engines', exe));
-  candidates.push('/opt/homebrew/bin/llama-server', '/usr/local/bin/llama-server', '/usr/bin/llama-server');
-  const pathDirs = String(env?.PATH || '').split(path.delimiter).filter(Boolean);
+  if (process.platform === 'win32') {
+    const localAppData = env?.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    const pf = env?.ProgramFiles || 'C:\\Program Files';
+    candidates.push(
+      path.join(localAppData, 'llama.cpp', exe),
+      path.join(localAppData, 'Programs', 'llama.cpp', exe),
+      path.join(pf, 'llama.cpp', exe),
+      path.join(os.homedir(), 'scoop', 'shims', exe),
+      path.join(localAppData, 'Microsoft', 'WinGet', 'Links', exe),
+    );
+  } else {
+    candidates.push('/opt/homebrew/bin/llama-server', '/usr/local/bin/llama-server', '/usr/bin/llama-server');
+  }
+  const pathDirs = String(env?.PATH || env?.Path || '').split(path.delimiter).filter(Boolean);
   for (const d of pathDirs) candidates.push(path.join(d, exe));
 
   for (const c of candidates) {
@@ -751,7 +764,8 @@ export function createLocalEngineManager({
 
       let stderrTail = '';
       let spawnError = null;
-      const proc = spawnImpl(binPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      const target = spawnImpl === spawn ? resolveSpawnTarget(binPath, args, { env }) : { command: binPath, args };
+      const proc = spawnImpl(target.command, target.args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, ...(target.options || {}) });
       child = proc;
       activePort = port;
       proc.once('error', (err) => {
@@ -948,7 +962,8 @@ export function createLocalEngineManager({
 
       let stderrTail = '';
       let spawnError = null;
-      const proc = spawnImpl(binPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      const target = spawnImpl === spawn ? resolveSpawnTarget(binPath, args, { env }) : { command: binPath, args };
+      const proc = spawnImpl(target.command, target.args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, ...(target.options || {}) });
       child = proc;
       activePort = port;
       proc.once('error', (err) => {

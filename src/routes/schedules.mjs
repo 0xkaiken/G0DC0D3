@@ -1,4 +1,4 @@
-import { CRON_PRESETS } from '../cron.mjs';
+import { CRON_PRESETS, renderWindowsTaskXml } from '../cron.mjs';
 
 function decodeScheduleId(raw) {
   try {
@@ -38,13 +38,20 @@ export async function handleScheduleRoutes({ req, res, url, readBody, readOption
   if (schedMatch) {
     const schedId = decodeScheduleId(schedMatch[1]);
     if (req.method === 'GET') {
-      send(res, 200, { job: runtime.getScheduledJob(schedId), runs: runtime.getScheduledRuns(schedId, 25), launchdPlist: runtime.getScheduledJobPlist(schedId) });
+      const job = runtime.getScheduledJob(schedId);
+      send(res, 200, {
+        job,
+        runs: runtime.getScheduledRuns(schedId, 25),
+        launchdPlist: runtime.getScheduledJobPlist(schedId),
+        windowsTaskXml: job ? renderWindowsTaskXml(job, { dataDir: runtime.store?.dataDir || '' }) : null,
+      });
       return true;
     }
     if (req.method === 'PATCH') {
       const body = await readBody(req);
-      const updated = runtime.updateScheduledJob(schedId, body);
-      const job = body.enabled === false ? runtime.pauseScheduledJob(schedId) : updated;
+      const job = body.enabled === false
+        ? runtime.pauseScheduledJob(schedId, body)
+        : runtime.updateScheduledJob(schedId, body);
       send(res, 200, { job, summary: runtime.getSchedulesSummary() });
       return true;
     }

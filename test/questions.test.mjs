@@ -151,7 +151,7 @@ test('Chromium: clickable single/multi choices, custom input, refresh, keyboard,
     await pool.open(sid, { url: server.root, viewport: { width: 1280, height: 900 }, waitMs: 700 }, { privacy: { localOnly: false } });
     const evaluate = async expression => JSON.parse((await pool.evaluate(sid, { expression })).result);
     const act = args => pool.act(sid, { waitMs: 50, ...args }, { privacy: { localOnly: false } });
-    await waitFor(() => evaluate(`Boolean(window.G0DApp && !refreshing && document.querySelector('#connection.online'))`), 'question fixture initial refresh');
+    await waitFor(() => evaluate(`typeof selectTask === 'function' && Boolean(window.G0DApp && !refreshing && document.querySelector('#connection.online'))`), 'question fixture initial refresh');
     await evaluate(`(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); window.__choiceErrors = []; window.addEventListener('error', e => __choiceErrors.push(e.message)); window.addEventListener('unhandledrejection', e => __choiceErrors.push(String(e.reason))); window.addEventListener('securitypolicyviolation', e => __choiceErrors.push(e.violatedDirective)); return true; })()`);
     await evaluate(`selectTask(${JSON.stringify(task.id)}).then(() => true)`);
     await until(() => evaluate(`!document.querySelector('#question-banner').classList.contains('hidden')`));
@@ -167,8 +167,13 @@ test('Chromium: clickable single/multi choices, custom input, refresh, keyboard,
     await act({ action: 'type', selector: `${db} .question-other-input`, text: 'DuckDB', clear: true });
     assert.equal(await evaluate(`document.querySelectorAll('${db} input:checked').length`), 0);
     await act({ action: 'click', selector: `${db} input[value="SQLite (Recommended)"]` });
+    await until(() => evaluate(`Boolean(document.querySelector('${db} input:checked'))`));
     assert.equal(await evaluate(`document.querySelector('${db} .question-other-input').value === ''`), true);
+    // CDP clicks on styled radio labels may not place native focus on the
+    // radio on all Chromium hosts. Focus the current option before testing navigation.
+    await evaluate(`(() => { document.querySelector('${db} input:checked').focus(); return true; })()`);
     await act({ action: 'press', key: 'ArrowRight' });
+    await until(() => evaluate(`document.querySelector('${db} input:checked')?.value === 'PostgreSQL'`));
     assert.equal(await evaluate(`document.querySelector('${db} input:checked').value === 'PostgreSQL'`), true);
     await act({ action: 'click', selector: `${checks} input[value="Unit tests"]` });
     await act({ action: 'click', selector: `${checks} input[value="Browser smoke"]` });

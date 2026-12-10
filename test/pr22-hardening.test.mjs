@@ -172,8 +172,6 @@ rl.on('line', line => {
 });
 `, 'utf8');
   await chmod(mockBin, 0o755);
-  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
-
   const provider = new AcpHarnessProvider({
     id: 'mock-cloud-acp',
     harnessId: 'mock-cloud',
@@ -183,7 +181,7 @@ rl.on('line', line => {
     model: 'cloud-model',
     zdrClass: 'cloud-standard',
   });
-  t.after(() => provider.close());
+  t.after(async () => { await provider.close(); await rm(dir, { recursive: true, force: true }); });
 
   // Flip localOnly to true while session/new is in flight
   let livePrivacy = { localOnly: false, strictZdr: false, redactOutboundSecrets: true };
@@ -261,10 +259,13 @@ rl.on('line', line => {
 });
 `, 'utf8');
   await chmod(mockBin, 0o755);
-  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
-
   const client = new AcpClient({ binary: mockBin, args: [], cwd: dir });
-  t.after(() => client.close());
+  let provider;
+  t.after(async () => {
+    await provider?.close?.();
+    await client.close();
+    await rm(dir, { recursive: true, force: true });
+  });
   const sess = await client.createSession({ cwd: dir, model: 'requested-big-model', mode: 'plan', effort: 'high' });
   assert.equal(sess.effectiveModel, 'default-small-model');
   assert.equal(sess.effectiveMode, 'default-mode');
@@ -273,7 +274,7 @@ rl.on('line', line => {
   assert.deepEqual(sess.settingFallbacks.map(f => f.setting).sort(), ['effort', 'mode', 'model']);
 
   // Also verify AcpHarnessProvider surfaces effectiveSettings + actual model
-  const provider = new AcpHarnessProvider({
+  provider = new AcpHarnessProvider({
     id: 'mock-acp-meta',
     harnessId: 'mock-meta',
     label: 'Mock Meta ACP',
@@ -282,7 +283,6 @@ rl.on('line', line => {
     model: 'requested-big-model',
     zdrClass: 'local',
   });
-  t.after(() => provider.close());
   const turnRes = await provider.turn(
     { task: { id: 't-meta', objective: 'Hi', effort: 'high', workspaceKind: 'conversation' }, history: [] },
     {}
@@ -476,8 +476,6 @@ if (process.argv.includes('acp')) {
 }
 `, 'utf8');
   await chmod(mockAgy, 0o755);
-  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
-
   const provider = new AntigravityCliProvider({
     id: 'agy-test',
     binary: mockAgy,
@@ -485,7 +483,7 @@ if (process.argv.includes('acp')) {
     useAcp: true,
     zdrClass: 'local',
   });
-  t.after(() => provider.close());
+  t.after(async () => { await provider.close(); await rm(dir, { recursive: true, force: true }); });
 
   let caught = null;
   try {
@@ -529,8 +527,10 @@ test('8. Catalog 401 surfaces authentication failure directly (0 retries/switche
       choices: [{ message: { role: 'assistant', content: 'Answered by fallback model.' }, finish_reason: 'stop' }],
     }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
+  let runtime;
   t.after(async () => {
     globalThis.fetch = origFetch;
+    await runtime?.close?.();
     await rm(dir, { recursive: true, force: true });
   });
 
@@ -558,12 +558,11 @@ test('8. Catalog 401 surfaces authentication failure directly (0 retries/switche
   );
   await catalog.list(true);
 
-  const runtime = new Runtime({
+  runtime = new Runtime({
     dataDir: path.join(dir, 'state'),
     providers: new Map([['venice', veniceBase]]),
     catalog,
   });
-  t.after(() => runtime.close());
 
   // Case A: 401 must fail directly as authentication without retrying or switching sibling models
   const ws401 = path.join(dir, 'ws-401');

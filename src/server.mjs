@@ -17,10 +17,11 @@ import { Runtime } from './runtime.mjs';
 import { NorthStarManager } from './northstar.mjs';
 import { evaluateTask } from './evaluator.mjs';
 import { environmentProviders } from './providers.mjs';
-import { createProviderSettings, linuxSecretToolKeychain, nativeKeychain } from './provider-settings.mjs';
+import { createProviderSettings, linuxSecretToolKeychain, nativeKeychain, windowsDpapiKeychain } from './provider-settings.mjs';
 import { createLocalProviderManager } from './local-providers.mjs';
 import { createLocalWhisperService } from './local-whisper.mjs';
 import { isSandboxSupportedPlatform } from './runner.mjs';
+import { pathsEqual } from './win-native.mjs';
 import { createCliConnections } from './provider-connections.mjs';
 import { createSetup } from './setup.mjs';
 import { loadProviderReferences } from './provider-references.mjs';
@@ -150,11 +151,11 @@ export const capabilities = [
   'Conclave 2.0 multi-round councils, Brain 2.0 auto-memory/skills, and Live Browser 2.0 takeover + Auto-QA',
   'Live Sidecar Visualizer (◈ Visualize) in a strict CSP-sandboxed dock with real-time SSE telemetry',
   'HyperTuner passive Empirical-Bayes hyperparameter optimization per model × domain × effort',
-  'Scoped macOS Seatbelt and Linux bubblewrap (bwrap) sandboxing + Hardened/Lockdown zero-telemetry privacy'
+  'Scoped macOS Seatbelt, Linux bubblewrap (bwrap), and Windows AppContainer sandboxing + Hardened/Lockdown zero-telemetry privacy'
 ];
 export const limitations = [
   'Pre-notarization community macOS builds may prompt Gatekeeper on first open; verify SHA256SUMS.txt & SLSA provenance.',
-  'Command execution requires macOS Seatbelt or Linux bubblewrap (bwrap) and an explicit owner grant.',
+  'Command execution requires macOS Seatbelt, Linux bubblewrap (bwrap), or Windows AppContainer and an explicit owner grant.',
   'Scripted tests validate controller behavior, not universal model performance.',
   'Owner-configured checks establish only their recorded coverage; test success does not prove every requirement.',
   'Provider capabilities and sampling parameter locks vary by model; HyperTuner automatically skips locked parameters.',
@@ -419,29 +420,87 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       if (url.pathname === '/api/cli/g0d-status' && req.method === 'GET') {
         const binDirSrc = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin');
-        const bundledWrapper = path.join(binDirSrc, 'g0d');
+        const bundledWrapper = path.join(binDirSrc, process.platform === 'win32' ? 'g0d.cmd' : 'g0d');
         const scriptTarget = path.join(binDirSrc, 'g0d.mjs');
-        const binTarget = await fs.access(bundledWrapper, fsConstants.X_OK).then(() => bundledWrapper).catch(() => scriptTarget);
+        const checkMode = process.platform === 'win32' ? fsConstants.R_OK : fsConstants.X_OK;
+        const binTarget = await fs.access(bundledWrapper, checkMode).then(() => bundledWrapper).catch(() => scriptTarget);
         const available = await fs.access(binTarget, fsConstants.R_OK).then(() => true).catch(() => false);
-        const linkPath = path.join(os.homedir(), '.local', 'bin', 'g0d');
+        const binDir = path.join(os.homedir(), '.local', 'bin');
+        const linkPath = path.join(binDir, process.platform === 'win32' ? 'g0d.cmd' : 'g0d');
         let installed = false;
-        try { installed = available && (await fs.realpath(linkPath)) === (await fs.realpath(binTarget)); } catch {}
-        const onPath = String(process.env.PATH || '').split(path.delimiter).includes(path.dirname(linkPath));
+        if (process.platform === 'win32') {
+          try {
+            const rawShim = await fs.readFile(linkPath, 'utf8');
+            const rawPs = await fs.readFile(path.join(binDir, 'g0d.ps1'), 'utf8');
+            const psTarget = path.resolve(scriptTarget).replaceAll("'", "''").toLowerCase();
+            const cmdTarget = path.resolve(scriptTarget).replaceAll('%', '%%').toLowerCase();
+            const cmdNode = path.resolve(process.execPath).replaceAll('%', '%%').toLowerCase();
+            installed = available && rawShim.includes('g0dc0d3-managed-shim') &&
+              rawShim.toLowerCase().includes(`"${cmdNode}" "${cmdTarget}"`) &&
+              rawPs.includes('g0dc0d3-managed-shim') && rawPs.toLowerCase().includes(psTarget);
+          } catch {}
+        } else {
+          try { installed = available && (await fs.realpath(linkPath)) === (await fs.realpath(binTarget)); } catch {}
+        }
+        const pathEntries = String(process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean);
+        const onPath = process.platform === 'win32'
+          ? pathEntries.some(p => p.replace(/[\\/]+$/, '').toLowerCase() === binDir.toLowerCase())
+          : pathEntries.includes(path.dirname(linkPath));
         return send(res, 200, { available, installed, linkPath, binTarget, onPath });
       }
       if (url.pathname === '/api/cli/install-g0d' && req.method === 'POST') {
         const binDirSrc = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin');
-        const bundledWrapper = path.join(binDirSrc, 'g0d');
+        const bundledWrapper = path.join(binDirSrc, process.platform === 'win32' ? 'g0d.cmd' : 'g0d');
         const scriptTarget = path.join(binDirSrc, 'g0d.mjs');
-        const binTarget = await fs.access(bundledWrapper, fsConstants.X_OK).then(() => bundledWrapper).catch(() => scriptTarget);
+        const checkMode = process.platform === 'win32' ? fsConstants.R_OK : fsConstants.X_OK;
+        const binTarget = await fs.access(bundledWrapper, checkMode).then(() => bundledWrapper).catch(() => scriptTarget);
         try {
-          await fs.access(binTarget, fsConstants.R_OK | fsConstants.X_OK);
+          await fs.access(binTarget, process.platform === 'win32' ? fsConstants.R_OK : (fsConstants.R_OK | fsConstants.X_OK));
         } catch {
           return send(res, 404, { error: `CLI executable not found or not executable at ${binTarget}.` });
         }
         const binDir = path.join(os.homedir(), '.local', 'bin');
-        const linkPath = path.join(binDir, 'g0d');
         await fs.mkdir(binDir, { recursive: true });
+        if (process.platform === 'win32') {
+          const linkPath = path.join(binDir, 'g0d.cmd');
+          const ps1Path = path.join(binDir, 'g0d.ps1');
+          const existingShims = new Set();
+          for (const dest of [linkPath, ps1Path]) {
+            try {
+              const stat = await fs.lstat(dest);
+              if (!stat.isFile() || stat.size > 16384 || !(await fs.readFile(dest, 'utf8')).split(/\r?\n/).some(line => /^(?:::|#) g0dc0d3-managed-shim$/.test(line))) {
+                return send(res, 409, { error: `Refusing to overwrite existing unmanaged file at ${dest}.` });
+              }
+              existingShims.add(dest);
+            } catch (err) {
+              if (err?.code !== 'ENOENT') return send(res, 500, { error: 'Could not inspect target CLI path.' });
+            }
+          }
+          const resolvedScript = path.resolve(scriptTarget);
+          const resolvedNode = path.resolve(process.execPath);
+          const psLiteral = value => `'${value.replaceAll("'", "''")}'`;
+          const cmdLiteral = value => `"${value.replaceAll('%', '%%')}"`;
+          const utf8 = /[^\x00-\x7f]/.test(resolvedNode + resolvedScript)
+            ? '"%SystemRoot%\\System32\\chcp.com" 65001 >nul || exit /b 1\r\n' : '';
+          const cmdBody = `@echo off\r\n:: g0dc0d3-managed-shim\r\nsetlocal DisableDelayedExpansion\r\n${utf8}${cmdLiteral(resolvedNode)} ${cmdLiteral(resolvedScript)} %*\r\n`;
+          const ps1Body = `# g0dc0d3-managed-shim\r\n& ${psLiteral(resolvedNode)} ${psLiteral(resolvedScript)} @args\r\nexit $LASTEXITCODE\r\n`;
+          for (const [dest, content] of [[linkPath, cmdBody], [ps1Path, ps1Body]]) {
+            if (!existingShims.has(dest)) {
+              await fs.writeFile(dest, content, { encoding: 'utf8', flag: 'wx' });
+              continue;
+            }
+            // Replace the managed directory entry; never reopen it with truncation.
+            const staged = path.join(binDir, `.g0d-shim-${randomUUID()}`);
+            try {
+              await fs.writeFile(staged, content, { encoding: 'utf8', flag: 'wx' });
+              await fs.rename(staged, dest);
+            } finally { await fs.rm(staged, { force: true }).catch(() => {}); }
+          }
+          const pathEntries = String(process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean);
+          const onPath = pathEntries.some(p => p.replace(/[\\/]+$/, '').toLowerCase() === binDir.toLowerCase());
+          return send(res, 200, { ok: true, installed: true, linkPath, binTarget: resolvedScript, onPath, hint: onPath ? 'Ready — run "g0d" in PowerShell, Windows Terminal, or Command Prompt.' : `Add ${binDir} to your User PATH, then run "g0d" in any terminal.` });
+        }
+        const linkPath = path.join(binDir, 'g0d');
         try {
           const st = await fs.lstat(linkPath);
           if (!st.isSymbolicLink()) {
@@ -539,7 +598,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             connectedApiProviders,
             localProviders:localProviderList,
             tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).filter(task=>!task.crewMember).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
-            fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,commit:APP_COMMIT,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),savedDirectories:runtime.getSavedDirectories(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary,northstarSummary,twinState,autopilotSummary,autopilotSettings:autopilot.getSettings(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta,modelBrands:MODEL_BRANDS
+            fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,commit:APP_COMMIT,hostPlatform:process.platform,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),savedDirectories:runtime.getSavedDirectories(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary,northstarSummary,twinState,autopilotSummary,autopilotSettings:autopilot.getSettings(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta,modelBrands:MODEL_BRANDS
           };
           const rawJson = JSON.stringify(statePayload);
           const etag = `W/"${createHash('sha256').update(rawJson).digest('hex').slice(0, 20)}"`;
@@ -1577,8 +1636,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
 const isDirectMain = (argv1, metaUrl) => {
   if (!argv1) return false;
   const selfPath = fileURLToPath(metaUrl);
-  try { return realpathSync(argv1) === realpathSync(selfPath); }
-  catch { return path.resolve(argv1) === path.resolve(selfPath); }
+  try { return pathsEqual(realpathSync(argv1), realpathSync(selfPath)); }
+  catch { return pathsEqual(path.resolve(argv1), path.resolve(selfPath)); }
 };
 if(isDirectMain(process.argv[1], import.meta.url)) {
   const envFile=path.join(path.dirname(fileURLToPath(import.meta.url)),'..', '.env');
@@ -1589,7 +1648,9 @@ if(isDirectMain(process.argv[1], import.meta.url)) {
     ? nativeKeychain(process.argv[nativeIdx + 1], dataDir)
     : process.platform === 'linux'
       ? linuxSecretToolKeychain(dataDir)
-      : undefined;
+      : process.platform === 'win32'
+        ? windowsDpapiKeychain(dataDir)
+        : undefined;
   const app=await createApp({auth:true, dataDir, keychain});
   try {await app.listen();process.stdout.write(`G0DM0D3 ${APP_VERSION}\n${app.accessUrl}\nState: ${app.runtime.store.dataDir}\nPrivate local launch link; keep it on this machine. Ctrl-C to stop.\n`);}
   catch(error){await app.close();throw error;}

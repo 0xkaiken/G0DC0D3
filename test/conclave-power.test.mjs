@@ -233,6 +233,11 @@ test('Conclave Power #5: Headless Chromium E2E — Replay 4x scrub, Formations U
     for (let i = 0; i < 5; i++) app.runtime.recordConclaveAgentRun('explore', { ok: true, durationMs: 1800 });
 
     await pool.open(sid, { url: root + '/', viewport: { width: 1440, height: 900 }, waitMs: 900 }, { privacy: { localOnly: false } });
+    for (let i = 0; i < 60; i++) {
+      const ready = (await pool.evaluate(sid, { expression: `Boolean(window.G0DConclave?.open)` })).result;
+      if (ready === 'true') break;
+      await new Promise(r => setTimeout(r, 200));
+    }
     await pool.evaluate(sid, {
       expression: `(() => { window.__PP_ERRS = []; window.addEventListener('error', e => window.__PP_ERRS.push(e.message)); window.addEventListener('unhandledrejection', e => window.__PP_ERRS.push(String(e.reason))); return true; })()`
     });

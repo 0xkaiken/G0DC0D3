@@ -271,8 +271,9 @@ test('v0.3.5 Cycle 2: imported repo runs offline tests via read-only node_module
     await fs.writeFile(path.join(srcRepo, 'test.cjs'), "const h = require('helper-pkg'); if (h.answer !== 42) process.exit(1); console.log('HELPER_OK=' + h.answer);\n");
     await fs.writeFile(path.join(srcRepo, 'node_modules', 'helper-pkg', 'package.json'), JSON.stringify({ name: 'helper-pkg', main: 'index.js' }));
     await fs.writeFile(path.join(srcRepo, 'node_modules', 'helper-pkg', 'index.js'), 'module.exports = { answer: 42 };\n');
-    const cliPath = path.join(srcRepo, 'node_modules', '.bin', 'helper-cli');
-    await fs.writeFile(cliPath, '#!/bin/sh\necho BIN_CLI_OK\n', { mode: 0o755 });
+    const isWin = process.platform === 'win32';
+    const cliPath = path.join(srcRepo, 'node_modules', '.bin', isWin ? 'helper-cli.cmd' : 'helper-cli');
+    await fs.writeFile(cliPath, isWin ? '@echo BIN_CLI_OK\r\n' : '#!/bin/sh\necho BIN_CLI_OK\n', { mode: 0o755 });
 
     const capture = await previewWorkspace(srcRepo, { includeContent: true });
     const rawWs = path.join(dataDir, 'ws-dep-bridge');
@@ -296,7 +297,10 @@ test('v0.3.5 Cycle 2: imported repo runs offline tests via read-only node_module
     assert.ok(okRun.stdout.includes('BIN_CLI_OK'), okRun.stdout);
 
     // 2. Sandbox strictly prevents writing into sourcePath/node_modules
-    const roRun = await runCommand(task, { command: 'echo pwn > "$NODE_PATH/pwn.txt"' });
+    const roWriteCmd = process.platform === 'win32'
+      ? 'echo pwn > "%NODE_PATH%\\pwn.txt"'
+      : 'echo pwn > "$NODE_PATH/pwn.txt"';
+    const roRun = await runCommand(task, { command: roWriteCmd });
     assert.notEqual(roRun.exitCode, 0, 'Sandboxed command must NEVER be able to write to sourcePath/node_modules');
     await assert.rejects(fs.access(path.join(srcRepo, 'node_modules', 'pwn.txt')));
 
@@ -791,9 +795,13 @@ test('v0.3.5 Re-Audit P1 Regressions: Turn-1 persistent memories under nativePre
     await assert.rejects(() => fs.stat(path.join(dir, 'data', 'memory.md')), 'Burn Bag must remove plaintext memory.md');
     assert.equal(srv.runtime.twin.getState().profile.personaSummary.includes('SecretPersonaBurn'), false, 'Burn Bag must reset in-memory Twin state');
 
-    // 4. NorthStar symlink to /etc must be rejected via realpathSync
+    // 4. NorthStar symlink/junction to protected OS dir must be rejected via realpathSync
     const symEtc = path.join(dir, 'link-to-etc');
-    await fs.symlink('/etc', symEtc);
+    if (process.platform === 'win32') {
+      await fs.symlink(process.env.SystemRoot || 'C:\\Windows', symEtc, 'junction');
+    } else {
+      await fs.symlink('/etc', symEtc);
+    }
     assert.throws(() => normalizeNorthStarInput({ goal: 'Test', evalCommand: 'echo 1', repoPath: symEtc }), /protected system/i);
   } finally {
     if (srv) await srv.close();

@@ -769,6 +769,11 @@ test('Handoff UI6/UI7/UI8: Scoped Chamber drafts never leak across chats or reap
   try {
     const root = await app.listen(0);
     await pool.open('ui', { url: root + '/', viewport: { width: 1440, height: 880 }, waitMs: 900 }, { privacy: { localOnly: false } });
+    for (let i = 0; i < 60; i++) {
+      const ready = (await pool.evaluate('ui', { expression: `Boolean(window.G0DConclave && document.getElementById('conclave-toggle-btn'))` })).result;
+      if (ready === 'true') break;
+      await new Promise(r => setTimeout(r, 200));
+    }
     await pool.evaluate('ui', { expression: `document.querySelectorAll('dialog[open]').forEach(d => d.close()); document.getElementById('conclave-toggle-btn')?.click(); document.getElementById('conclave-demo-btn')?.click(); document.getElementById('conclave-tab-chamber')?.click(); true;` });
     await new Promise(r => setTimeout(r, 300));
 
