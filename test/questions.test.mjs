@@ -150,6 +150,7 @@ test('Chromium: clickable single/multi choices, custom input, refresh, keyboard,
     await pool.open(sid, { url: server.root, viewport: { width: 1280, height: 900 }, waitMs: 700 }, { privacy: { localOnly: false } });
     const evaluate = async expression => JSON.parse((await pool.evaluate(sid, { expression })).result);
     const act = args => pool.act(sid, { waitMs: 50, ...args }, { privacy: { localOnly: false } });
+    await until(() => evaluate(`typeof selectTask === 'function'`), 15000);
     await evaluate(`(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); window.__choiceErrors = []; window.addEventListener('error', e => __choiceErrors.push(e.message)); window.addEventListener('unhandledrejection', e => __choiceErrors.push(String(e.reason))); window.addEventListener('securitypolicyviolation', e => __choiceErrors.push(e.violatedDirective)); return true; })()`);
     await evaluate(`selectTask(${JSON.stringify(task.id)}).then(() => true)`);
     await until(() => evaluate(`!document.querySelector('#question-banner').classList.contains('hidden')`));

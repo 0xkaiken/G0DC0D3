@@ -54,18 +54,9 @@ test('services scan only probes developer CLI versions, including in local-only 
   const scriptBody = `require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2))+'\\n');
 console.log('test version 2.0.0');
 `;
-  let binary, gitBinary;
-  if (process.platform === 'win32') {
-    const scriptFile = path.join(dir, 'fake-cli.cjs');
-    binary = path.join(dir, 'fake-cli.cmd');
-    gitBinary = process.execPath;
-    await writeFile(scriptFile, scriptBody);
-    await writeFile(binary, `@echo off\r\n"${process.execPath}" "${scriptFile}" %*\r\n`);
-  } else {
-    binary = path.join(dir, 'fake-cli');
-    gitBinary = binary;
-    await writeFile(binary, `#!/usr/bin/env node\n${scriptBody}`, { mode: 0o755 });
-  }
+  const binary = path.join(dir, 'fake-cli');
+  const gitBinary = process.platform === 'win32' ? process.execPath : binary;
+  await writeFile(binary, `#!/usr/bin/env node\n${scriptBody}`, { mode: 0o755 });
   const status = createServiceStatus({ providers: new Map(), home: dir,
     environment: { HOME: dir, PATH: process.env.PATH, G0D_GH_BINARY: binary, G0D_GIT_BINARY: gitBinary, G0D_OLLAMA_BINARY: binary },
     getPrivacy: () => ({ localOnly: true }),

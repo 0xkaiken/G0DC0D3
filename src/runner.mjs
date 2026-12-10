@@ -1001,7 +1001,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         TMPDIR: temporary,
         TMP: temporary,
         TEMP: temporary,
-        NODE_OPTIONS: '--preserve-symlinks-main --preserve-symlinks',
+        NODE_OPTIONS: '--preserve-symlinks-main --preserve-symlinks --test-isolation=none',
         PYTHONUTF8: '1',
         PYTHONIOENCODING: 'utf-8',
         LANG: 'en_US.UTF-8',

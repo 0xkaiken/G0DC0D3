@@ -612,6 +612,7 @@ namespace G0DWinSandbox
         {
             public string Path;
             public bool IsDir;
+            public bool WasProtected;
         }
 
         private sealed class MandatoryLabelState
@@ -868,36 +869,74 @@ namespace G0DWinSandbox
             catch { }
         }
 
-        // Only modify ACEs for this run's unique AppContainer SID. Never rewrite
-        // inheritance or remove existing ALL APPLICATION PACKAGES ACEs.
+        // Break inheritance while preserving all pre-existing ACEs (including any
+        // ALL APPLICATION PACKAGES ACEs), then remove only this run's ephemeral acSid.
+        // Windows AppContainer access checks do not reliably block inherited acSid Allow
+        // with a Deny ACE alone, so protected subtrees must not inherit acSid Allow.
         private static void ApplyProtectedOverride(string targetPath, SecurityIdentifier acSid,
             bool allowReadOnly, List<ProtectedEntryState> touched)
         {
             if (IsReparsePoint(targetPath)) throw new IOException("Reparse point in protected metadata.");
             bool isDir = Directory.Exists(targetPath);
             if (!isDir && !File.Exists(targetPath)) throw new IOException("Protected metadata path is unavailable.");
-            var deny = allowReadOnly
-                ? FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
-                    FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership
-                : FileSystemRights.FullControl;
-            touched.Add(new ProtectedEntryState { Path = targetPath, IsDir = isDir });
             if (isDir)
             {
                 var security = Directory.GetAccessControl(targetPath);
-                security.AddAccessRule(new FileSystemAccessRule(acSid, deny,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Deny));
+                bool wasProtected = security.AreAccessRulesProtected;
+                touched.Add(new ProtectedEntryState { Path = targetPath, IsDir = true, WasProtected = wasProtected });
+                security.SetAccessRuleProtection(true, true);
+                security.PurgeAccessRules(acSid);
+                if (allowReadOnly)
+                {
+                    security.AddAccessRule(new FileSystemAccessRule(
+                        acSid, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                        PropagationFlags.None, AccessControlType.Allow));
+                }
                 Directory.SetAccessControl(targetPath, security);
-                // An inherited deny alone does not override explicit descendant
-                // allows, nor cover descendants with inheritance disabled.
                 foreach (string child in Directory.EnumerateFileSystemEntries(targetPath))
                     ApplyProtectedOverride(child, acSid, allowReadOnly, touched);
             }
             else
             {
                 var security = File.GetAccessControl(targetPath);
-                security.AddAccessRule(new FileSystemAccessRule(acSid, deny, AccessControlType.Deny));
+                bool wasProtected = security.AreAccessRulesProtected;
+                touched.Add(new ProtectedEntryState { Path = targetPath, IsDir = false, WasProtected = wasProtected });
+                security.SetAccessRuleProtection(true, true);
+                security.PurgeAccessRules(acSid);
+                if (allowReadOnly)
+                {
+                    security.AddAccessRule(new FileSystemAccessRule(
+                        acSid, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize,
+                        AccessControlType.Allow));
+                }
                 File.SetAccessControl(targetPath, security);
             }
+        }
+
+        private static void RestoreProtectedOverride(ProtectedEntryState st, SecurityIdentifier acSid)
+        {
+            if (IsReparsePoint(st.Path)) return;
+            try
+            {
+                if (st.IsDir)
+                {
+                    if (!Directory.Exists(st.Path)) return;
+                    var security = Directory.GetAccessControl(st.Path);
+                    security.PurgeAccessRules(acSid);
+                    if (!st.WasProtected) security.SetAccessRuleProtection(false, false);
+                    Directory.SetAccessControl(st.Path, security);
+                }
+                else
+                {
+                    if (!File.Exists(st.Path)) return;
+                    var security = File.GetAccessControl(st.Path);
+                    security.PurgeAccessRules(acSid);
+                    if (!st.WasProtected) security.SetAccessRuleProtection(false, false);
+                    File.SetAccessControl(st.Path, security);
+                }
+            }
+            catch { }
         }
 
         private static Mutex LockSandboxAcls()
@@ -1577,7 +1616,8 @@ namespace G0DWinSandbox
                             {
                                 foreach (string d in grantedDirs) RemoveAclRule(d, true, acSid);
                                 foreach (string f in grantedFiles) RemoveAclRule(f, false, acSid);
-                                foreach (var st in protectedStates) RemoveAclRule(st.Path, st.IsDir, acSid);
+                                for (int i = protectedStates.Count - 1; i >= 0; i--)
+                                    RestoreProtectedOverride(protectedStates[i], acSid);
                                 RestoreMandatoryLabels(mandatoryLabels);
                                 foreach (string placeholder in createdPlaceholders)
                                 {
