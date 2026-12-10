@@ -236,15 +236,37 @@ internal sealed class MainForm : Form
         return bundled;
     }
 
+    private static bool IsInsideDir(string candidate, string root)
+    {
+        if (string.IsNullOrWhiteSpace(candidate) || string.IsNullOrWhiteSpace(root)) return false;
+        var fullCand = Path.GetFullPath(candidate).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return fullCand.Equals(fullRoot, StringComparison.OrdinalIgnoreCase)
+            || fullCand.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static string ResolveNodeExecutable(string runtimeDir)
     {
         var envNode = Environment.GetEnvironmentVariable("G0D_NODE_BINARY");
-        if (!string.IsNullOrWhiteSpace(envNode) && File.Exists(envNode)) return envNode;
+        if (!string.IsNullOrWhiteSpace(envNode) && Path.IsPathRooted(envNode) && File.Exists(envNode))
+            return Path.GetFullPath(envNode);
         var bundled = Path.Combine(runtimeDir, "node.exe");
-        if (File.Exists(bundled)) return bundled;
+        if (File.Exists(bundled)) return Path.GetFullPath(bundled);
         var pfNode = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe");
         if (File.Exists(pfNode)) return pfNode;
-        return "node.exe";
+        var pf86Node = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "nodejs", "node.exe");
+        if (File.Exists(pf86Node)) return pf86Node;
+        var cwd = Environment.CurrentDirectory;
+        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (var rawEntry in pathEnv.Split(Path.PathSeparator))
+        {
+            var entry = rawEntry.Trim().Trim('"');
+            if (string.IsNullOrWhiteSpace(entry) || !Path.IsPathRooted(entry)) continue;
+            if (IsInsideDir(entry, cwd) || IsInsideDir(entry, runtimeDir)) continue;
+            var candidate = Path.Combine(entry, "node.exe");
+            if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+        }
+        throw new FileNotFoundException("Could not locate an absolute vetted Node.js executable (node.exe). Install Node.js or set G0D_NODE_BINARY to an absolute path.");
     }
 
     private async Task BootAsync()

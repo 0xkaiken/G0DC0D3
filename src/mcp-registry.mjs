@@ -8,6 +8,7 @@ import {
   buildWindowsSandboxManifest,
   ensureSandboxNodeExecutable,
   ensureWinSandboxHelper,
+  ensureWindowsPrivateDirectorySync,
   findWindowsExecutableSync,
   killProcessTree,
   killProcessTreeSync,
@@ -295,7 +296,10 @@ export function resolveMcpSpawnCommand(command, args, localOnly, opts = {}) {
     if (Array.isArray(opts.writablePaths)) for (const p of opts.writablePaths) addPath(p, 'rw');
     const scratchDir = path.join(os.tmpdir(), `g0d-mcp-ac-${randomUUID().slice(0, 8)}`);
     mkdirSync(scratchDir, { recursive: true });
-    const manifestPath = path.join(scratchDir, 'mcp-manifest.json');
+    const manifestDir = path.join(scratchDir, 'manifest');
+    if (process.platform === 'win32') ensureWindowsPrivateDirectorySync(manifestDir, helper);
+    else mkdirSync(manifestDir, { recursive: true });
+    const manifestPath = path.join(manifestDir, 'mcp-manifest.json');
     const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
     const sysDrive = process.env.SystemDrive || 'C:';
     const neutralDir = rwDirs[0] || roDirs[0] || path.dirname(rawExe);

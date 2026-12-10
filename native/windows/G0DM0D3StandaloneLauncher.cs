@@ -123,15 +123,37 @@ namespace G0DM0D3Standalone
             return bundled;
         }
 
+        private static bool IsInsideDir(string candidate, string root)
+        {
+            if (string.IsNullOrEmpty(candidate) || string.IsNullOrEmpty(root)) return false;
+            string fullCand = Path.GetFullPath(candidate).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return fullCand.Equals(fullRoot, StringComparison.OrdinalIgnoreCase)
+                || fullCand.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+
         private static string ResolveNodeExe(string runtimeDir)
         {
             string envNode = Environment.GetEnvironmentVariable("G0D_NODE_BINARY");
-            if (!string.IsNullOrEmpty(envNode) && File.Exists(envNode)) return envNode;
+            if (!string.IsNullOrEmpty(envNode) && Path.IsPathRooted(envNode) && File.Exists(envNode))
+                return Path.GetFullPath(envNode);
             string bundled = Path.Combine(runtimeDir, "node.exe");
-            if (File.Exists(bundled)) return bundled;
+            if (File.Exists(bundled)) return Path.GetFullPath(bundled);
             string pf = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe");
             if (File.Exists(pf)) return pf;
-            return "node.exe";
+            string pf86 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "nodejs", "node.exe");
+            if (File.Exists(pf86)) return pf86;
+            string cwd = Environment.CurrentDirectory;
+            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+            foreach (string rawEntry in pathEnv.Split(Path.PathSeparator))
+            {
+                string entry = rawEntry.Trim().Trim('"');
+                if (string.IsNullOrEmpty(entry) || !Path.IsPathRooted(entry)) continue;
+                if (IsInsideDir(entry, cwd) || IsInsideDir(entry, runtimeDir)) continue;
+                string candidate = Path.Combine(entry, "node.exe");
+                if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+            }
+            return null;
         }
 
         private static string FindAppBrowser()
@@ -212,6 +234,11 @@ namespace G0DM0D3Standalone
                     return false;
                 }
                 string nodeExe = ResolveNodeExe(runtimeDir);
+                if (string.IsNullOrEmpty(nodeExe))
+                {
+                    ReportError("Could not locate an absolute vetted Node.js executable (node.exe). Install Node.js or set G0D_NODE_BINARY to an absolute path.");
+                    return false;
+                }
 
                 int port;
                 string envPort = Environment.GetEnvironmentVariable("G0D_PORT");

@@ -43,6 +43,34 @@ namespace G0DWinSandbox
             uint dwNumPublicAppCs,
             IntPtr appContainerSids);
 
+        [DllImport("kernelbase.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool DeriveCapabilitySidsFromName(
+            string CapName,
+            out IntPtr CapabilityGroupSids,
+            out uint CapabilityGroupSidCount,
+            out IntPtr CapabilitySids,
+            out uint CapabilitySidCount);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetNamedSecurityInfoW(
+            string pObjectName, int ObjectType, uint SecurityInfo,
+            out IntPtr ppsidOwner, out IntPtr ppsidGroup, out IntPtr ppDacl, out IntPtr ppSacl,
+            out IntPtr ppSecurityDescriptor);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint SetNamedSecurityInfoW(
+            string pObjectName, int ObjectType, uint SecurityInfo,
+            IntPtr psidOwner, IntPtr psidGroup, IntPtr pDacl, IntPtr pSacl);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string StringSecurityDescriptor, uint StringSDRevision,
+            out IntPtr SecurityDescriptor, out uint SecurityDescriptorSize);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetSecurityDescriptorSacl(
+            IntPtr pSecurityDescriptor, out bool lpbSaclPresent, out IntPtr pSacl, out bool lpbSaclDefaulted);
+
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern IntPtr FreeSid(IntPtr pSid);
 
@@ -283,6 +311,9 @@ namespace G0DWinSandbox
         private const uint FILE_SHARE_READ = 1;
         private const uint FILE_SHARE_WRITE = 2;
         private const uint OPEN_EXISTING = 3;
+        private const int SE_FILE_OBJECT = 1;
+        private const uint LABEL_SECURITY_INFORMATION = 0x00000010;
+        private const uint SDDL_REVISION_1 = 1;
 
         private static readonly SecurityIdentifier AllRestrictedAppPackagesSid = new SecurityIdentifier("S-1-15-2-2");
         private static readonly Regex ValidAccountRe = new Regex(
@@ -299,9 +330,9 @@ namespace G0DWinSandbox
             string mode = args[0];
             try
             {
-                if (mode == "--run-sandbox" && args.Length >= 2)
+                if (mode == "--run-sandbox" && (args.Length == 2 || (args.Length == 4 && args[2] == "--credentialed-gh")))
                 {
-                    return RunSandbox(args[1], args.Length == 3 && args[2] == "--credentialed-gh");
+                    return RunSandbox(args[1], args.Length == 4 ? args[3] : null);
                 }
                 if (mode == "--keychain" && args.Length >= 3)
                 {
@@ -581,6 +612,104 @@ namespace G0DWinSandbox
         {
             public string Path;
             public bool IsDir;
+        }
+
+        private sealed class MandatoryLabelState
+        {
+            public string Path;
+            public IntPtr PriorSd;
+            public IntPtr PriorSacl;
+        }
+
+        private static bool ApplyLowMandatoryLabel(string targetPath, List<MandatoryLabelState> states)
+        {
+            if (IsReparsePoint(targetPath) || !Directory.Exists(targetPath)) return false;
+            IntPtr owner, group, dacl, priorSacl, priorSd;
+            uint getErr = GetNamedSecurityInfoW(targetPath, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION,
+                out owner, out group, out dacl, out priorSacl, out priorSd);
+            if (getErr != 0) return false;
+
+            IntPtr lowSd;
+            uint lowSdSize;
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW("S:(ML;OICI;NW;;;LW)", SDDL_REVISION_1, out lowSd, out lowSdSize))
+            {
+                if (priorSd != IntPtr.Zero) LocalFree(priorSd);
+                return false;
+            }
+            try
+            {
+                bool saclPresent, saclDefaulted;
+                IntPtr lowSacl;
+                if (!GetSecurityDescriptorSacl(lowSd, out saclPresent, out lowSacl, out saclDefaulted) || !saclPresent)
+                {
+                    if (priorSd != IntPtr.Zero) LocalFree(priorSd);
+                    return false;
+                }
+                uint setErr = SetNamedSecurityInfoW(targetPath, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION,
+                    IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, lowSacl);
+                if (setErr != 0)
+                {
+                    if (priorSd != IntPtr.Zero) LocalFree(priorSd);
+                    return false;
+                }
+                states.Add(new MandatoryLabelState { Path = targetPath, PriorSd = priorSd, PriorSacl = priorSacl });
+                return true;
+            }
+            finally
+            {
+                if (lowSd != IntPtr.Zero) LocalFree(lowSd);
+            }
+        }
+
+        private static void RestoreMandatoryLabels(List<MandatoryLabelState> states)
+        {
+            for (int i = states.Count - 1; i >= 0; i--)
+            {
+                var st = states[i];
+                try
+                {
+                    if (!IsReparsePoint(st.Path) && Directory.Exists(st.Path))
+                    {
+                        SetNamedSecurityInfoW(st.Path, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION,
+                            IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, st.PriorSacl);
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (st.PriorSd != IntPtr.Zero) LocalFree(st.PriorSd);
+                }
+            }
+        }
+
+        private static void AddNamedCapabilitySids(string capabilityName, List<IntPtr> dest)
+        {
+            IntPtr groupSids, capSids;
+            uint groupCount, capCount;
+            if (!DeriveCapabilitySidsFromName(capabilityName, out groupSids, out groupCount, out capSids, out capCount))
+                return;
+            try
+            {
+                if (groupSids != IntPtr.Zero)
+                {
+                    for (uint i = 0; i < groupCount; i++)
+                    {
+                        IntPtr p = Marshal.ReadIntPtr(groupSids, (int)i * IntPtr.Size);
+                        if (p != IntPtr.Zero) LocalFree(p);
+                    }
+                    LocalFree(groupSids);
+                }
+                if (capSids != IntPtr.Zero)
+                {
+                    for (uint i = 0; i < capCount; i++)
+                    {
+                        IntPtr p = Marshal.ReadIntPtr(capSids, (int)i * IntPtr.Size);
+                        if (p != IntPtr.Zero) dest.Add(p);
+                    }
+                    LocalFree(capSids);
+                }
+            }
+            catch { }
         }
 
         private static List<string> ReadStringList(IDictionary<string, object> dict, string key)
@@ -906,9 +1035,15 @@ namespace G0DWinSandbox
             return job;
         }
 
-        private static int RunSandbox(string manifestPath, bool credentialedGh)
+        private static int RunSandbox(string manifestPath, string expectedCredentialedGhExe)
         {
-            string rawJson = File.ReadAllText(manifestPath, Encoding.UTF8);
+            string fullManifestPath = Path.GetFullPath(manifestPath);
+            if (!IsPrivatePath(fullManifestPath, false))
+            {
+                Console.Error.WriteLine("Sandbox manifest permissions are not private to the current user.");
+                return 126;
+            }
+            string rawJson = File.ReadAllText(fullManifestPath, Encoding.UTF8);
             var serializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
             var spec = serializer.Deserialize<Dictionary<string, object>>(rawJson);
             if (spec == null)
@@ -950,10 +1085,12 @@ namespace G0DWinSandbox
             var envDict = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
             if (suppliedEnv != null) foreach (var entry in suppliedEnv) envDict[entry.Key] = entry.Value;
             foreach (string tokenName in new[] { "GH_TOKEN", "GITHUB_TOKEN" }) envDict.Remove(tokenName);
-            if (credentialedGh)
+            if (!string.IsNullOrEmpty(expectedCredentialedGhExe))
             {
                 if (!network || !string.IsNullOrEmpty(rawCommandLine) || !Path.IsPathRooted(exe) ||
-                    !Path.GetFileName(exe).Equals("gh.exe", StringComparison.OrdinalIgnoreCase)) return 2;
+                    !Path.IsPathRooted(expectedCredentialedGhExe) ||
+                    !Path.GetFileName(exe).Equals("gh.exe", StringComparison.OrdinalIgnoreCase) ||
+                    !Path.GetFullPath(exe).Equals(Path.GetFullPath(expectedCredentialedGhExe), StringComparison.OrdinalIgnoreCase)) return 2;
                 foreach (string tokenName in new[] { "GH_TOKEN", "GITHUB_TOKEN" })
                 {
                     var value = Environment.GetEnvironmentVariable(tokenName);
@@ -973,6 +1110,7 @@ namespace G0DWinSandbox
             var grantedDirs = new List<string>();
             var grantedFiles = new List<string>();
             var protectedStates = new List<ProtectedEntryState>();
+            var mandatoryLabels = new List<MandatoryLabelState>();
             var createdPlaceholders = new List<string>();
             bool loopbackAdded = false;
             IntPtr hJob = IntPtr.Zero;
@@ -1040,6 +1178,7 @@ namespace G0DWinSandbox
                     grantedDirs.Add(d);
                     if (!AddAclRule(d, true, acSid, FileSystemRights.Modify | FileSystemRights.Synchronize))
                         throw new IOException("Could not grant required Windows sandbox write access.");
+                    ApplyLowMandatoryLabel(d, mandatoryLabels);
                 }
                 foreach (string d in roDirs)
                 {
@@ -1047,13 +1186,18 @@ namespace G0DWinSandbox
                     if (AddAclRule(d, true, acSid, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize))
                         grantedDirs.Add(d);
                 }
+                string fullTargetExe = Path.GetFullPath(exe);
                 foreach (string f in roFiles)
                 {
-                    // Credentialed dispatch requires effective executable access;
-                    // never proceed with a silently failed grant.
                     if (HasRestrictedAppPackagesRx(f)) continue;
                     if (!AddAclRule(f, false, acSid, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize))
-                        throw new IOException("Required Windows sandbox file read grant failed.");
+                    {
+                        // Require effective executable access for the launched binary;
+                        // auxiliary shims (e.g. immutable Program Files npm.cmd) must not block unrelated commands.
+                        if (Path.GetFullPath(f).Equals(fullTargetExe, StringComparison.OrdinalIgnoreCase))
+                            throw new IOException("Required Windows sandbox file read grant failed.");
+                        continue;
+                    }
                     grantedFiles.Add(f);
                 }
 
@@ -1065,7 +1209,9 @@ namespace G0DWinSandbox
                 finally { aclLock.ReleaseMutex(); }
                 }
 
-                // 4. Configure WFP network capabilities + optional loopback exemption
+                // 4. Configure LPAC registryRead (required by Winsock2/WSAStartup in LPAC) + WFP network capabilities
+                AddNamedCapabilitySids("registryRead", rawCapSids);
+
                 var capSidStrings = new List<string>();
                 if (network)
                 {
@@ -1085,20 +1231,21 @@ namespace G0DWinSandbox
                     return 126;
                 }
 
-                if (capSidStrings.Count > 0)
+                for (int i = 0; i < capSidStrings.Count; i++)
+                {
+                    IntPtr cSid;
+                    if (ConvertStringSidToSid(capSidStrings[i], out cSid))
+                        rawCapSids.Add(cSid);
+                }
+                if (rawCapSids.Count > 0)
                 {
                     int elemSize = Marshal.SizeOf(typeof(SID_AND_ATTRIBUTES));
-                    capArrayPtr = Marshal.AllocHGlobal(elemSize * capSidStrings.Count);
-                    for (int i = 0; i < capSidStrings.Count; i++)
+                    capArrayPtr = Marshal.AllocHGlobal(elemSize * rawCapSids.Count);
+                    for (int i = 0; i < rawCapSids.Count; i++)
                     {
-                        IntPtr cSid;
-                        if (ConvertStringSidToSid(capSidStrings[i], out cSid))
-                        {
-                            rawCapSids.Add(cSid);
-                            Marshal.StructureToPtr(
-                                new SID_AND_ATTRIBUTES { Sid = cSid, Attributes = SE_GROUP_ENABLED },
-                                IntPtr.Add(capArrayPtr, i * elemSize), false);
-                        }
+                        Marshal.StructureToPtr(
+                            new SID_AND_ATTRIBUTES { Sid = rawCapSids[i], Attributes = SE_GROUP_ENABLED },
+                            IntPtr.Add(capArrayPtr, i * elemSize), false);
                     }
                 }
 
@@ -1431,6 +1578,7 @@ namespace G0DWinSandbox
                                 foreach (string d in grantedDirs) RemoveAclRule(d, true, acSid);
                                 foreach (string f in grantedFiles) RemoveAclRule(f, false, acSid);
                                 foreach (var st in protectedStates) RemoveAclRule(st.Path, st.IsDir, acSid);
+                                RestoreMandatoryLabels(mandatoryLabels);
                                 foreach (string placeholder in createdPlaceholders)
                                 {
                                     if (!Directory.Exists(placeholder) || IsReparsePoint(placeholder)) continue;

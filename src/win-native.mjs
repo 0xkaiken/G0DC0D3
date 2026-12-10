@@ -503,6 +503,16 @@ export async function checkWindowsPrivatePath(filename, { directory = false } = 
     { timeout: 5000, windowsHide: true }, err => err ? reject(fault('WINDOWS_ACL_UNSAFE', 'Windows private path permissions could not be verified.')) : resolve(undefined)));
 }
 
+export function ensureWindowsPrivateDirectorySync(directoryPath, helper) {
+  if (process.platform !== 'win32') return;
+  if (!path.isAbsolute(directoryPath)) throw fault('WINDOWS_ACL_UNSAFE', 'An absolute private directory path is required.');
+  try {
+    execFileSync(helper, ['--private-directory', directoryPath], { timeout: 5000, windowsHide: true, stdio: 'ignore' });
+  } catch {
+    throw fault('WINDOWS_ACL_UNSAFE', 'Windows private directory permissions could not be verified.');
+  }
+}
+
 export function nullDevicePath(platform = process.platform) {
   return platform === 'win32' ? 'NUL' : '/dev/null';
 }

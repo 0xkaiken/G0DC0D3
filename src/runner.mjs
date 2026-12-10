@@ -7,6 +7,7 @@ import { revalidateTaskSandboxRoots, resolveTaskTargetRoot } from './workspace-g
 import {
   buildWindowsSandboxManifest,
   buildWindowsWorkerManifest,
+  checkWindowsPrivatePath,
   ensureSandboxNodeExecutable,
   ensureWinSandboxHelper,
   isPathWithin,
@@ -728,7 +729,9 @@ export async function runReadOnlyWorker(entry, modules, input, { signal, timeout
         entry: files[0],
       });
       manifest.timeoutMs = Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 10000;
-      const manifestPath = path.join(scratch, 'worker-manifest.json');
+      const manifestDir = path.join(scratch, 'manifest');
+      await checkWindowsPrivatePath(manifestDir, { directory: true });
+      const manifestPath = path.join(manifestDir, 'worker-manifest.json');
       await fs.writeFile(manifestPath, JSON.stringify(manifest), 'utf8');
       return await spawnBounded(helper, ['--run-sandbox', manifestPath], {
         cwd: scratch,
@@ -1086,10 +1089,12 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
           env: winEnv,
           network: effectiveNetwork,
           timeoutMs: 5000,
-          roFiles: runtime.runtimeFiles,
+          roFiles: [],
           stdinMode: 'cancel-on-eof',
         });
-        const probeManifestPath = path.join(scratch, 'probe-manifest.json');
+        const probeManifestDir = path.join(scratch, 'probe-manifest');
+        await checkWindowsPrivatePath(probeManifestDir, { directory: true });
+        const probeManifestPath = path.join(probeManifestDir, 'probe-manifest.json');
         await fs.writeFile(probeManifestPath, JSON.stringify(probeManifest), 'utf8');
         const probe = await spawnBounded(helper, ['--run-sandbox', probeManifestPath], {
           cwd: directory,
@@ -1133,12 +1138,14 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         roFiles: [...runtime.runtimeFiles, ...(authenticatedGh ? [authenticatedGh.binary] : [])],
         stdinMode: 'cancel-on-eof',
       });
-      const runManifestPath = path.join(scratch, 'run-manifest.json');
+      const runManifestDir = path.join(scratch, 'run-manifest');
+      await checkWindowsPrivatePath(runManifestDir, { directory: true });
+      const runManifestPath = path.join(runManifestDir, 'run-manifest.json');
       await fs.writeFile(runManifestPath, JSON.stringify(runManifest), 'utf8');
       const { GH_TOKEN, GITHUB_TOKEN, ...helperEnv } = process.env;
       const helperArgs = ['--run-sandbox', runManifestPath];
       if (authenticatedGh) {
-        helperArgs.push('--credentialed-gh');
+        helperArgs.push('--credentialed-gh', authenticatedGh.binary);
         if (GH_TOKEN) helperEnv.GH_TOKEN = GH_TOKEN;
         if (GITHUB_TOKEN) helperEnv.GITHUB_TOKEN = GITHUB_TOKEN;
       }

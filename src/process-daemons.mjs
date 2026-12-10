@@ -24,6 +24,7 @@ import {
 import { revalidateTaskSandboxRoots } from './workspace-grants.mjs';
 import {
   buildWindowsSandboxManifest,
+  checkWindowsPrivatePath,
   ensureSandboxNodeExecutable,
   ensureWinSandboxHelper,
   isPathWithin,
@@ -240,7 +241,9 @@ export class ProcessDaemonPool {
           allowLoopback: true,
           stdinMode: 'cancel-on-eof',
         });
-        winManifestPath = path.join(scratch, 'daemon-manifest.json');
+        const winManifestDir = path.join(scratch, 'manifest');
+        await checkWindowsPrivatePath(winManifestDir, { directory: true });
+        winManifestPath = path.join(winManifestDir, 'daemon-manifest.json');
         await fs.writeFile(winManifestPath, JSON.stringify({ ...manifest, reportDaemonReady: true }), 'utf8');
         winSpawnHelper = helper;
       } else {
@@ -406,7 +409,7 @@ export class ProcessDaemonPool {
       const deadline = startedWaiting + Math.max(boundedWait, 10000);
       let helperReady = false;
       while (record.running && !signal?.aborted && Date.now() < deadline) {
-        helperReady = await fs.access(path.join(scratch, 'daemon-ready.flag')).then(() => true, () => false);
+        helperReady = await fs.access(path.join(path.dirname(winManifestPath), 'daemon-ready.flag')).then(() => true, () => false);
         if (helperReady) break;
         await new Promise(resolve => setTimeout(resolve, 45));
       }
