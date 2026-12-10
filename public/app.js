@@ -1417,12 +1417,13 @@ function renderApprovalBanner(task, loading = false) {
   const isSessionGrant = isFolderGrant || isCommandGrant;
   setText('#approval-title', isFolderGrant ? 'Folder access requested' : isCommandGrant ? 'Command execution requested' : 'Approval required');
   setText('#approval-tool', approval.tool || 'tool');
+  const riskLevel = approval.risk?.level || '';
+  banner.dataset.risk = riskLevel || 'low';
   const riskEl = $('#approval-risk');
   if (riskEl) {
-    const level = approval.risk?.level || '';
     const tags = Array.isArray(approval.risk?.tags) && approval.risk.tags.length ? ` · ${approval.risk.tags.join(', ')}` : '';
-    riskEl.textContent = level ? `${level.toUpperCase()} RISK${tags}` : '';
-    riskEl.className = `approval-risk ${level ? `risk-${level}` : 'hidden'}`;
+    riskEl.textContent = riskLevel ? `${riskLevel} risk${tags}` : '';
+    riskEl.className = `approval-risk ${riskLevel ? `risk-${riskLevel}` : 'hidden'}`;
   }
   const onceBtn = $('#approval-once');
   if (onceBtn) {

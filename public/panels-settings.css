@@ -166,9 +166,9 @@
   .settings-footer { background: var(--bg-elevated); }
   .segmented { background: #f0eef3; }
   .segmented label:has(input:checked)>span, .segmented>button[aria-pressed=true] { background: #ffffff; color: #1a1a1e; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
-  .approval-banner { border-color: #d8b574; background: linear-gradient(135deg, #fdf6e7 0%, #f8ebd0 100%); box-shadow: 0 4px 16px rgba(154, 110, 30, .12); }
-  .approval-tool, .approval-target { background: rgba(255, 255, 255, .75); border-color: #dfd0b2; color: #2d261a; }
-  .approval-reason { color: #4a402c; }
+  .approval-banner { border-color: var(--control-line); background: var(--panel-soft); box-shadow: 0 6px 20px rgba(26, 26, 30, .08); }
+  .approval-tool, .approval-target { background: var(--bg); border-color: var(--line-subtle); color: var(--text); }
+  .approval-reason { color: var(--muted); }
   .subscription-card { background: #f8f7fa; }
   .subscription-card.is-connected { background: #eef8f1; border-color: #a6d6b4; }
   .sub-status-connected { color: #1f6835; background: #dff2e4; border-color: #a6d6b4; }
@@ -290,9 +290,9 @@
   .settings-footer { background: var(--bg-elevated); }
   .segmented { background: #f0eef3; }
   .segmented label:has(input:checked)>span, .segmented>button[aria-pressed=true] { background: #ffffff; color: #1a1a1e; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
-  .approval-banner { border-color: #d8b574; background: linear-gradient(135deg, #fdf6e7 0%, #f8ebd0 100%); box-shadow: 0 4px 16px rgba(154, 110, 30, .12); }
-  .approval-tool, .approval-target { background: rgba(255, 255, 255, .75); border-color: #dfd0b2; color: #2d261a; }
-  .approval-reason { color: #4a402c; }
+  .approval-banner { border-color: var(--control-line); background: var(--panel-soft); box-shadow: 0 6px 20px rgba(26, 26, 30, .08); }
+  .approval-tool, .approval-target { background: var(--bg); border-color: var(--line-subtle); color: var(--text); }
+  .approval-reason { color: var(--muted); }
   .subscription-card { background: #f8f7fa; }
   .subscription-card.is-connected { background: #eef8f1; border-color: #a6d6b4; }
   .sub-status-connected { color: #1f6835; background: #dff2e4; border-color: #a6d6b4; }
