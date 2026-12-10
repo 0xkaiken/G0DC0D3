@@ -885,6 +885,8 @@ namespace G0DWinSandbox
                 bool wasProtected = security.AreAccessRulesProtected;
                 touched.Add(new ProtectedEntryState { Path = targetPath, IsDir = true, WasProtected = wasProtected });
                 security.SetAccessRuleProtection(true, true);
+                Directory.SetAccessControl(targetPath, security);
+                security = Directory.GetAccessControl(targetPath);
                 security.PurgeAccessRules(acSid);
                 if (allowReadOnly)
                 {
@@ -903,6 +905,8 @@ namespace G0DWinSandbox
                 bool wasProtected = security.AreAccessRulesProtected;
                 touched.Add(new ProtectedEntryState { Path = targetPath, IsDir = false, WasProtected = wasProtected });
                 security.SetAccessRuleProtection(true, true);
+                File.SetAccessControl(targetPath, security);
+                security = File.GetAccessControl(targetPath);
                 security.PurgeAccessRules(acSid);
                 if (allowReadOnly)
                 {

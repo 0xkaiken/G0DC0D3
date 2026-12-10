@@ -1117,7 +1117,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
       const winCommand = authenticatedGh
         ? command
-        : command.replace(/\bnode(?:\.exe)?\s+--test\b(?!\s+--test-isolation)/g, '$& --test-isolation=none');
+        : command.replace(/\bnode(?:\.exe)?\s+--test\b(?!\s+--(?:experimental-)?test-isolation)/g, '$& --experimental-test-isolation=none');
       const runManifest = buildWindowsSandboxManifest({
         ...(authenticatedGh ? { exe: authenticatedGh.binary, args: authenticatedGh.args } :
           { exe: comspec, rawCommandLine: `"${comspec}" /d /s /c "${winCommand}"` }),
