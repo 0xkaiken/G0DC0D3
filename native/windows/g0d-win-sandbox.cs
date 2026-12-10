@@ -1264,7 +1264,9 @@ namespace G0DWinSandbox
                 }
                 else if (allowLoopback)
                 {
-                    // Loopback-only exemption WITHOUT internetClient keeps external internet kernel-blocked.
+                    // Loopback-only exemption + privateNetworkClientServer (without internetClient)
+                    // permits binding a local loopback listener while keeping external internet blocked.
+                    capSidStrings.Add("S-1-15-3-3"); // privateNetworkClientServer
                     loopbackAdded = ModifyLoopbackExemption(acSidPtr, true);
                 }
 
