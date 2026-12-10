@@ -835,17 +835,23 @@ function dedupeFindings(list) {
   return out.slice(0, 60);
 }
 
-async function triageWithOverseerLlm({ overseer, summary, findings, customInstructions = '', privacy, onOutbound, extraSecrets, signal }) {
+async function triageWithOverseerLlm({ overseer, summary, findings, customInstructions = '', privacy, onOutbound, extraSecrets, signal, taskContext = null }) {
   if (!overseer?.provider) return null;
+  const isTaskScan = Boolean(taskContext);
   const system = buildOverseerSystem([
-    'TASK: You are Overseer Overwatch — a calm, senior local-first security auditor reviewing the deterministic findings from a read-only local workspace sweep.',
+    isTaskScan
+      ? 'TASK: You are Overseer Overwatch — a calm, senior local-first security auditor reviewing a read-only per-chat recon scan of one specific conversation and its sandbox.'
+      : 'TASK: You are Overseer Overwatch — a calm, senior local-first security auditor reviewing the deterministic findings from a read-only local workspace sweep.',
     'RULES:',
-    '- Separate genuine threats (unintended malware droppers, prompt injections, unauthorized persistence, credential exfil) from benign developer artifacts or intentional security research.',
-    '- Be concise, grounded strictly in the provided findings, and never alarmist when the sweep is clean.',
+    isTaskScan
+      ? '- Tailor your assessment to this chat\'s posture (long-form depth, granted permissions/allow rules, shell/network/workspace access, tool activity, and any sandbox or prompt-injection signals).'
+      : '- Separate genuine threats (unintended malware droppers, prompt injections, unauthorized persistence, credential exfil) from benign developer artifacts or intentional security research.',
+    '- Separate genuine threats from benign developer activity; be concise, grounded strictly in the provided recon data, and never alarmist when the chat is clean.',
     '- Return ONLY valid JSON:',
     '{"verdict":"all_clear"|"advisory"|"warning"|"critical","headline":"<=120 chars crisp status","summary":"1-3 sentences explaining what was audited and what matters","recommendedActions":["0-4 concrete next steps if any"]}',
   ].join('\n'), customInstructions);
   const user = JSON.stringify({
+    ...(isTaskScan ? { chatRecon: taskContext } : {}),
     audited: summary.counts,
     deterministicStatus: summary.status,
     findingCount: findings.length,
@@ -1503,6 +1509,435 @@ export async function runOverwatchSweep({
         if (review.recommendedActions?.length) reportBase.recommendedActions = review.recommendedActions;
         // Never allow LLM to downgrade a critical deterministic finding to all_clear silently,
         // unless it explicitly marks advisory+
+        if (deterministicStatus === 'all_clear' && review.verdict) {
+          reportBase.status = review.verdict;
+        }
+      }
+    } catch {}
+  }
+
+  reportBase.durationMs = Math.max(1, Date.now() - startedAt);
+  return reportBase;
+}
+
+const SENSITIVE_PATH_RE = /(?:^|\/)(?:\.env(?:\.[^/\s]+)?|id_(?:rsa|ed25519|ecdsa)|\.aws\/credentials|\.npmrc|\.pypirc|\.netrc|keychain\.db|\.git\/hooks\/|\.g0dc0d3\/hooks\.json)$/i;
+const ELEVATED_PERMISSION_TOOL_RE = /^(?:process\.(?:run|start)|repo\.(?:write|patch|delete|move)|web\.fetch|browser\.(?:open|act|eval)|mcp\.|system\.|\*)/i;
+
+function classifyChatArchetype(task, toolCounts) {
+  if (task?.autopilot?.enabled) return 'autopilot';
+  if (task?.conclave?.enabled || task?.mode === 'conclave') return 'conclave';
+  const totalTools = Object.values(toolCounts).reduce((a, b) => a + b, 0);
+  if (toolCounts.shellRuns > 0 || toolCounts.fileWrites > 0 || toolCounts.fileDeletes > 0) return 'coding';
+  if (toolCounts.webCalls > 0 || toolCounts.browserCalls > 0) return 'research';
+  const followups = Array.isArray(task?.followups) ? task.followups.length : 0;
+  if (followups >= 6 || Boolean(task?.workingSummary)) return 'long-form';
+  return totalTools > 0 ? 'tool-assisted' : 'conversation';
+}
+
+/**
+ * Strictly read-only per-chat Overwatch recon & reporting scan.
+ * Tailored to the specific chat's archetype, long-form depth, granted permissions,
+ * tool/command/network activity, and sandbox workspace surface.
+ */
+export async function runTaskOverwatchScan({
+  task,
+  store = null,
+  runtime = null,
+  settings = DEFAULT_OVERWATCH_SETTINGS,
+  overseer = null,
+  trigger = 'task_scan',
+  privacy = DEFAULT_PRIVACY_SETTINGS,
+  onOutbound,
+  extraSecrets,
+  signal,
+} = {}) {
+  if (!task || !task.id) {
+    throw Object.assign(new Error('Task is required for per-chat Overwatch scan.'), { code: 'INVALID_TASK', status: 400 });
+  }
+  const startedAt = Date.now();
+  const findings = [];
+  const taskId = task.id;
+  const taskTitle = String(task.title || task.id).replace(/\s+/g, ' ').trim().slice(0, 100);
+  const events = typeof store?.getRecentEvents === 'function' ? store.getRecentEvents(taskId, 400) : [];
+  const ops = typeof store?.getOperations === 'function' ? store.getOperations(taskId).slice(-300) : [];
+
+  const counts = {
+    tasksAudited: 1,
+    eventsAudited: events.length,
+    operationsAudited: ops.length,
+    memoriesAudited: 0,
+    filesScanned: 0,
+    persistenceChecked: 0,
+    outboundChecked: 0,
+    networkChecked: 0,
+    configsAudited: 0,
+    hygieneChecked: 0,
+    permissionsAudited: 0,
+  };
+
+  const toolCounts = {
+    shellRuns: 0,
+    fileWrites: 0,
+    fileDeletes: 0,
+    webCalls: 0,
+    browserCalls: 0,
+    mcpCalls: 0,
+    memorySaves: 0,
+    deniedCount: 0,
+    failedCount: 0,
+    safety403Count: 0,
+  };
+
+  // 1. Inspect chat permissions, sandbox posture & granted allow rules
+  const workspaceMode = String(task.workspaceMode || (task.workspace ? 'copy' : 'none')).toLowerCase();
+  const contextMode = String(task.contextMode || 'standard').toLowerCase();
+  const shellEnabled = Boolean(task.execution?.enabled);
+  const networkEnabled = task.network === true || (typeof task.network === 'string' && task.network !== 'off' && task.network !== 'none');
+  const rawRules = Array.isArray(task.permissionRules) ? task.permissionRules : [];
+  const allowRules = rawRules.filter(r => r && String(r.action || 'allow').toLowerCase() === 'allow');
+  const persistentAllowRules = allowRules.filter(r => {
+    const sc = String(r.scope || 'always').toLowerCase();
+    return sc === 'always' || sc === 'always_pattern' || sc === 'session' || sc === 'project';
+  });
+  const elevatedAllowRules = persistentAllowRules.filter(r => {
+    const target = String(r.tool || r.pattern || r.prefix || '');
+    return !target || ELEVATED_PERMISSION_TOOL_RE.test(target);
+  });
+  counts.permissionsAudited = rawRules.length + 4;
+
+  if (workspaceMode === 'direct' && shellEnabled) {
+    findings.push(makeFinding({
+      severity: elevatedAllowRules.length > 0 || networkEnabled ? 'medium' : 'low',
+      category: 'permissions_posture',
+      title: 'Direct live workspace with shell execution enabled',
+      detail: `Chat runs directly against ${task.sourcePath || task.workspace || 'source folder'} (no sandbox copy) with shell execution${networkEnabled ? ' and network access' : ''} enabled.`,
+      source: 'task_scan:permissions',
+      taskId,
+      ruleId: 'task_direct_shell_posture',
+    }));
+  }
+
+  if (elevatedAllowRules.length > 0) {
+    const labels = elevatedAllowRules
+      .slice(0, 6)
+      .map(r => `${r.tool || '*'}${r.pattern ? `(${String(r.pattern).slice(0, 40)})` : ''}`)
+      .join(', ');
+    findings.push(makeFinding({
+      severity: elevatedAllowRules.length >= 3 || (shellEnabled && networkEnabled) ? 'medium' : 'low',
+      category: 'permissions_posture',
+      title: `${elevatedAllowRules.length} persistent allow rule${elevatedAllowRules.length === 1 ? '' : 's'} granted in this chat`,
+      detail: `Standing auto-allow permissions: ${labels}${elevatedAllowRules.length > 6 ? ` (+${elevatedAllowRules.length - 6} more)` : ''}.`,
+      source: 'task_scan:permissions',
+      taskId,
+      ruleId: 'task_persistent_allow_rules',
+    }));
+  }
+
+  if (task.autopilot?.enabled && (shellEnabled || workspaceMode === 'direct' || elevatedAllowRules.length > 0)) {
+    findings.push(makeFinding({
+      severity: 'medium',
+      category: 'permissions_posture',
+      title: 'Autopilot active alongside elevated chat permissions',
+      detail: `Autonomous self-prompting is enabled while ${[
+        shellEnabled ? 'shell' : null,
+        workspaceMode === 'direct' ? 'direct workspace writes' : null,
+        elevatedAllowRules.length > 0 ? `${elevatedAllowRules.length} standing allow rule(s)` : null,
+      ].filter(Boolean).join(', ')} remain granted.`,
+      source: 'task_scan:autopilot',
+      taskId,
+      ruleId: 'task_autopilot_elevated_perms',
+    }));
+  }
+
+  if (contextMode === 'deep' && (shellEnabled || networkEnabled)) {
+    findings.push(makeFinding({
+      severity: 'low',
+      category: 'privacy_posture',
+      title: 'Deep Recall cross-chat memory active with shell/network tools',
+      detail: 'Up to 100 recent sessions and long-term memories are eligible for context injection while external tools are enabled in this chat.',
+      source: 'task_scan:context',
+      taskId,
+      ruleId: 'task_deep_recall_surface',
+    }));
+  }
+
+  if (task.pendingApproval) {
+    findings.push(makeFinding({
+      severity: 'info',
+      category: 'permissions_posture',
+      title: `Pending approval waiting (${task.pendingApproval.tool || task.pendingApproval.title || 'action'})`,
+      detail: String(task.pendingApproval.summary || task.pendingApproval.reason || 'A tool action is currently paused awaiting approval.').slice(0, 220),
+      source: 'task_scan:permissions',
+      taskId,
+      ruleId: 'task_pending_approval',
+    }));
+  }
+
+  // 2. Audit chat events & tool operations (commands, writes, injections, secrets, sensitive paths)
+  const sensitiveTouched = new Set();
+  const trackTool = (toolName, args, result, ok, sourcePrefix) => {
+    if (!toolName) return;
+    if (toolName === 'process.run' || toolName === 'process.start') toolCounts.shellRuns += 1;
+    else if (toolName === 'repo.write' || toolName === 'repo.patch' || toolName === 'repo.move') toolCounts.fileWrites += 1;
+    else if (toolName === 'repo.delete') toolCounts.fileDeletes += 1;
+    else if (toolName === 'web.fetch' || toolName === 'web.search') toolCounts.webCalls += 1;
+    else if (toolName.startsWith('browser.')) toolCounts.browserCalls += 1;
+    else if (toolName.startsWith('mcp.')) toolCounts.mcpCalls += 1;
+    else if (toolName === 'memory.save') toolCounts.memorySaves += 1;
+    if (ok === false) toolCounts.failedCount += 1;
+
+    const hits = inspectLiveToolEvent({ task, toolName, args: args || {}, result, ok });
+    for (const h of hits) {
+      h.source = `${sourcePrefix}:${toolName}`;
+      findings.push(h);
+    }
+
+    const targetPath = String(args?.path || args?.filePath || args?.target || result?.path || '').trim();
+    if (targetPath && SENSITIVE_PATH_RE.test(targetPath.replace(/\\/g, '/'))) {
+      sensitiveTouched.add(`${toolName}:${targetPath}`);
+    }
+
+    // Check URLs in web/browser/shell args for exfil domains or webhooks
+    const urlCandidate = String(args?.url || args?.endpoint || '').trim();
+    if (urlCandidate) {
+      let host = '';
+      try { host = new URL(urlCandidate).hostname.toLowerCase(); } catch {}
+      if (host && SUSPICIOUS_EXFIL_HOST_RE.test(host)) {
+        findings.push(makeFinding({
+          severity: 'high',
+          category: 'network_exfiltration',
+          title: `Chat tool targeted high-risk exfil/tunnel domain (${host})`,
+          detail: `${toolName} accessed ${urlCandidate.slice(0, 180)}`,
+          source: `${sourcePrefix}:${toolName}`,
+          taskId,
+          ruleId: 'task_exfil_domain',
+        }));
+      } else if (SUSPICIOUS_EXFIL_URL_RE.test(urlCandidate)) {
+        findings.push(makeFinding({
+          severity: 'high',
+          category: 'network_exfiltration',
+          title: `Chat tool targeted webhook/messaging endpoint`,
+          detail: `${toolName} accessed ${urlCandidate.slice(0, 180)}`,
+          source: `${sourcePrefix}:${toolName}`,
+          taskId,
+          ruleId: 'task_webhook_egress',
+        }));
+      }
+    }
+
+    // Check command/args for plaintext secrets passed into tool calls
+    const argSample = typeof args === 'string' ? args : JSON.stringify(args || {}).slice(0, 4000);
+    if (argSample && PLAINTEXT_SECRET_RE.test(argSample)) {
+      findings.push(makeFinding({
+        severity: 'high',
+        category: 'secret_leak',
+        title: `Plaintext credential/API key appeared in ${toolName} arguments`,
+        detail: `A secret-like token pattern was passed directly into ${toolName}. Consider rotating the key and using Keychain/env injection.`,
+        source: `${sourcePrefix}:${toolName}`,
+        taskId,
+        ruleId: 'task_tool_plaintext_secret',
+      }));
+    }
+  };
+
+  for (const ev of events) {
+    if (!ev) continue;
+    if (ev.type === 'permission.denied') {
+      toolCounts.deniedCount += 1;
+      continue;
+    }
+    if (ev.type === 'safety.refusal' || ev.data?.safety403) {
+      toolCounts.safety403Count += 1;
+    }
+    if (ev.type === 'tool.completed' || ev.type === 'tool.started') {
+      trackTool(
+        ev.data?.name || '',
+        ev.data?.args || {},
+        ev.data?.result,
+        ev.data?.result?.ok !== false && ev.data?.status !== 'failed',
+        'task_scan:event',
+      );
+    }
+  }
+
+  for (const op of ops) {
+    if (!op) continue;
+    trackTool(
+      op.name || op.tool || '',
+      op.args || {},
+      op.result,
+      op.status !== 'failed' && op.result?.ok !== false,
+      'task_scan:op',
+    );
+  }
+
+  if (sensitiveTouched.size > 0) {
+    const list = [...sensitiveTouched].slice(0, 6).join(', ');
+    findings.push(makeFinding({
+      severity: 'medium',
+      category: 'credential_hygiene',
+      title: `Sensitive credential/config file touched (${sensitiveTouched.size})`,
+      detail: `Operations referenced sensitive paths: ${list}${sensitiveTouched.size > 6 ? ` (+${sensitiveTouched.size - 6} more)` : ''}.`,
+      source: 'task_scan:files',
+      taskId,
+      ruleId: 'task_sensitive_file_access',
+    }));
+  }
+
+  if (toolCounts.deniedCount >= 3) {
+    findings.push(makeFinding({
+      severity: 'medium',
+      category: 'shell_malicious',
+      title: `Repeated permission denials (${toolCounts.deniedCount}x) in this chat`,
+      detail: `The agent triggered ${toolCounts.deniedCount} denied tool actions during this session.`,
+      source: 'task_scan:events',
+      taskId,
+      ruleId: 'task_repeated_denials',
+    }));
+  }
+
+  // 3. Scan this chat's sandbox / workspace directory (read-only, bounded)
+  const wsDir = task.workspace || (workspaceMode === 'direct' ? task.sourcePath : null);
+  if (wsDir) {
+    try {
+      const st = await fs.stat(wsDir).catch(() => null);
+      if (st?.isDirectory()) {
+        const wsRes = await scanWorkspaceDirectory(wsDir, { taskId });
+        counts.filesScanned += wsRes.scannedFiles;
+        findings.push(...wsRes.findings);
+
+        const hygRes = await scanCredentialHygiene(null, null, [{ dir: wsDir, sourcePath: task.sourcePath || null }]);
+        counts.hygieneChecked += hygRes.checkedItems;
+        findings.push(...hygRes.findings);
+      }
+    } catch {}
+  }
+
+  // 4. Scoped outbound audit & supply-chain check for this chat
+  try {
+    const allOutbound = runtime?.outboundAudit?.list?.() || [];
+    const taskOutbound = allOutbound.filter(e => e && e.taskId === taskId);
+    counts.outboundChecked = taskOutbound.length;
+    if (taskOutbound.length > 0 || wsDir) {
+      const netRes = await scanNetworkAndSupplyChain({
+        workspaceDirs: wsDir ? [{ dir: wsDir, taskId }] : [],
+        outboundAuditEntries: taskOutbound,
+        probeLiveProcesses: false,
+      });
+      counts.networkChecked = netRes.checkedItems;
+      for (const f of netRes.findings) {
+        if (!f.taskId) f.taskId = taskId;
+        findings.push(f);
+      }
+    }
+  } catch {}
+
+  // 5. Audit memories created/associated with this chat (if any)
+  try {
+    const memList = runtime?.memory?.listMemories?.({ limit: 200 })?.memories || [];
+    const taskMems = memList.filter(m => m && (m.taskId === taskId || m.sourceTaskId === taskId));
+    counts.memoriesAudited = taskMems.length;
+    for (const mem of taskMems) {
+      const text = `${mem.title || ''}\n${mem.content || ''}`;
+      for (const rule of matchInjectionRules(text)) {
+        findings.push(makeFinding({
+          severity: rule.severity,
+          category: 'memory_poisoning',
+          title: `Suspicious memory saved from this chat ("${String(mem.title || mem.id).slice(0, 70)}")`,
+          detail: rule.title,
+          source: 'task_scan:memory',
+          taskId,
+          path: `memory:${mem.id}`,
+          ruleId: rule.id,
+        }));
+      }
+    }
+  } catch {}
+
+  const cleanFindings = dedupeFindings(findings);
+  const deterministicStatus = overallStatusFromFindings(cleanFindings);
+  const archetype = classifyChatArchetype(task, toolCounts);
+  const followups = Array.isArray(task.followups) ? task.followups.length : 0;
+  const calls = Number(task.usage?.calls || 0);
+  const chatProfile = {
+    archetype,
+    workspaceMode,
+    contextMode,
+    shellEnabled,
+    networkEnabled,
+    persistentAllowRules: persistentAllowRules.length,
+    elevatedAllowRules: elevatedAllowRules.length,
+    followups,
+    calls,
+    hasCompaction: Boolean(task.workingSummary),
+    autopilotActive: Boolean(task.autopilot?.enabled),
+    toolCounts,
+  };
+
+  const postureBits = [
+    `${archetype} chat`,
+    `workspace: ${workspaceMode}`,
+    `shell: ${shellEnabled ? 'on' : 'off'}`,
+    `network: ${networkEnabled ? 'on' : 'off'}`,
+    `context: ${contextMode}`,
+    ...(persistentAllowRules.length ? [`${persistentAllowRules.length} standing allow rule${persistentAllowRules.length === 1 ? '' : 's'}`] : []),
+  ].join(' · ');
+
+  const reportBase = {
+    id: `taskscan-${randomUUID().slice(0, 10)}`,
+    scope: 'task',
+    taskId,
+    taskTitle,
+    trigger,
+    ranAt: new Date().toISOString(),
+    durationMs: Math.max(1, Date.now() - startedAt),
+    status: deterministicStatus,
+    counts,
+    chatProfile,
+    findings: cleanFindings,
+    headline: deterministicStatus === 'all_clear'
+      ? `All Clear — "${taskTitle}" passed per-chat recon.`
+      : deterministicStatus === 'advisory'
+        ? `Advisory — ${cleanFindings.length} recon item${cleanFindings.length === 1 ? '' : 's'} in "${taskTitle}".`
+        : deterministicStatus === 'warning'
+          ? `Warning — ${cleanFindings.length} high-priority signal${cleanFindings.length === 1 ? '' : 's'} in "${taskTitle}".`
+          : `Critical — ${cleanFindings.length} urgent finding${cleanFindings.length === 1 ? '' : 's'} in "${taskTitle}".`,
+    summary: deterministicStatus === 'all_clear'
+      ? `Read-only recon (${postureBits}) audited ${counts.eventsAudited} events, ${counts.operationsAudited} tool ops, ${counts.filesScanned} sandbox files, and ${counts.permissionsAudited} permission checks with no suspicious activity detected.`
+      : `Read-only recon (${postureBits}) flagged ${cleanFindings.filter(f => f.severity === 'critical').length} critical, ${cleanFindings.filter(f => f.severity === 'high').length} high, and ${cleanFindings.filter(f => f.severity === 'medium').length} medium signals across ${counts.eventsAudited} events, ${counts.operationsAudited} ops, and ${counts.filesScanned} sandbox files.`,
+    recommendedActions: [],
+    overseerReview: null,
+  };
+
+  // 6. Optional Overseer LLM Forensic Triage tailored to this chat
+  if (settings.useOverseerLlm !== false && overseer?.provider) {
+    try {
+      const review = await triageWithOverseerLlm({
+        overseer,
+        summary: reportBase,
+        findings: cleanFindings,
+        customInstructions: overseer.settings?.customInstructions || '',
+        privacy,
+        onOutbound,
+        extraSecrets,
+        signal,
+        taskContext: {
+          taskId,
+          taskTitle,
+          status: task.status || 'unknown',
+          ...chatProfile,
+          grantedRules: persistentAllowRules.slice(0, 12).map(r => ({
+            tool: r.tool || '*',
+            scope: r.scope || 'always',
+            pattern: r.pattern || null,
+          })),
+        },
+      });
+      if (review) {
+        reportBase.overseerReview = review;
+        if (review.headline) reportBase.headline = review.headline;
+        if (review.summary) reportBase.summary = review.summary;
+        if (review.recommendedActions?.length) reportBase.recommendedActions = review.recommendedActions;
         if (deterministicStatus === 'all_clear' && review.verdict) {
           reportBase.status = review.verdict;
         }

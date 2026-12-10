@@ -197,6 +197,13 @@ document.addEventListener('click', (event) => {
     stopAutopilotForTask(stopAutopilotRowBtn.dataset.stopAutopilotTask);
     return;
   }
+  const overwatchScanRowBtn = event.target.closest('[data-overwatch-scan-task]');
+  if (overwatchScanRowBtn) {
+    event.stopPropagation();
+    dismissRowMenus();
+    runTaskOverwatchScanAction(overwatchScanRowBtn.dataset.overwatchScanTask);
+    return;
+  }
   const renameRowBtn = event.target.closest('[data-rename-task]');
   if (renameRowBtn) {
     event.stopPropagation();
