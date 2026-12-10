@@ -1968,12 +1968,15 @@ async function installStagedUpdate() {
         }, 250);
       }
     } else {
-      toast(`Opened verified installer for v${res?.version || ''}.`);
+      toast(res?.notice || `Opened verified installer for v${res?.version || ''}.`);
     }
   } catch (error) {
     const msg = error?.message || 'Could not install update.';
     renderUpdateStatus(updateStatusCache, msg);
     toast(msg);
+    if (!$('#settings-dialog')?.open) {
+      void openSettings('general').then(() => $('#settings-updates-card')?.scrollIntoView({ block: 'nearest' }));
+    }
   } finally {
     updateInstallBusy = false;
     if (instBtn) instBtn.disabled = false;

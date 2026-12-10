@@ -865,6 +865,25 @@ export function createUpdateManager({
           const curSigRes = await execFileAsync('codesign', ['-dvv', targetApp], { timeout: 15000 });
           installedTeamId = parseMacCodesignDetails(`${curSigRes.stdout || ''}\n${curSigRes.stderr || ''}`).teamId;
         } catch {}
+        // If both the currently running app and the SHA-256-verified DMG are ad-hoc signed,
+        // do not silently auto-replace; cleanly fall back to opening the verified DMG in Finder.
+        if (!installedTeamId && parseMacCodesignDetails(mountedSigOut).adhoc) {
+          if (mountPoint) {
+            await execFileAsync('hdiutil', ['detach', mountPoint, '-quiet']).catch(() => {});
+            mountPoint = null;
+          }
+          state = 'ready';
+          const openChild = spawnImpl('open', [targetPath], { detached: true, stdio: 'ignore' });
+          openChild.on('error', () => {});
+          openChild.unref();
+          return {
+            ok: true,
+            mode: 'open_installer',
+            version,
+            stagedPath: targetPath,
+            notice: `Opened SHA-256 verified installer for v${version} (ad-hoc build — drag G0DM0D3 to Applications).`,
+          };
+        }
         verifyMacAppSignature(mountedSigOut, { requireDeveloperId: true, expectedTeamId: installedTeamId });
 
         // Copy bundle cleanly into sibling staging path on same volume (ensures atomic rename)
