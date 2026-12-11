@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'compat/pr42-windows-native-*']
   pull_request:
     branches: [main]
 
@@ -13,17 +13,18 @@ jobs:
   verify:
     name: Verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [macos-latest, ubuntu-latest, windows-latest]
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js 22
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -48,10 +49,17 @@ jobs:
           for f in bin/*.mjs src/*.mjs src/routes/*.mjs fixtures/*.mjs fixtures/probes/*.mjs public/*.js bench/*.mjs scripts/*.mjs test/*.test.mjs test/helpers/*.mjs; do
             node --check "$f"
           done
-          sh -n scripts/build-macos.sh scripts/package-macos.sh scripts/package-linux.sh
+          if [ "${{ runner.os }}" != "Windows" ]; then
+            sh -n scripts/build-macos.sh scripts/package-macos.sh scripts/package-linux.sh
+          fi
 
       - name: Static JSDoc typecheck (zero runtime deps)
         run: npm run typecheck
+
+      - name: Build & verify Windows native AppContainer helper and desktop host
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -File scripts/build-windows.ps1
 
       - name: Run full test suite
         run: npm test

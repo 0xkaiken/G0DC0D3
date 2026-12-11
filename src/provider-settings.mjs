@@ -4,6 +4,8 @@ import { accessSync, constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { HttpProvider } from './providers.mjs';
 import { checkProviderPrivacyAllowed, DEFAULT_PRIVACY_SETTINGS } from './privacy.mjs';
+import { windowsDpapiKeychain } from './win-native.mjs';
+export { windowsDpapiKeychain };
 
 const profiles = {
   venice: { label: 'Venice', protocol: 'openai-chat', endpoint: 'https://api.venice.ai/api/v1', apiKeyEnv: 'VENICE_API_KEY', defaults: ['venice-uncensored-1-2'] },
@@ -74,14 +76,25 @@ const DIRECT_CATALOG_TTL_MS = 15 * 60 * 1000;
 const DIRECT_CATALOG_PROVIDERS = new Set(['openai', 'anthropic', 'xai', 'gemini', 'meta']);
 
 export function nativeKeychain(executable, dataDir) {
-  if (process.platform !== 'darwin' || !path.isAbsolute(executable)) throw new Error('Invalid native Keychain helper.');
+  if ((process.platform !== 'darwin' && process.platform !== 'win32') || !path.isAbsolute(executable)) throw new Error('Invalid native Keychain helper.');
   const scope = createHash('sha256').update(path.resolve(dataDir)).digest('hex');
   function request(operation, provider, value) {
     return new Promise((resolve, reject) => {
+      const childEnv = process.platform === 'win32'
+        ? {
+            G0D_DATA_DIR: path.resolve(dataDir),
+            SystemRoot: process.env.SystemRoot || 'C:\\Windows',
+            WINDIR: process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows',
+            USERPROFILE: process.env.USERPROFILE || '',
+            LOCALAPPDATA: process.env.LOCALAPPDATA || '',
+            APPDATA: process.env.APPDATA || '',
+          }
+        : { G0D_DATA_DIR: path.resolve(dataDir) };
+      const vaultLabel = process.platform === 'win32' ? 'Windows Credential Vault' : 'macOS Keychain';
       const child = execFile(executable, ['--provider-keychain', operation, scope + '.' + provider], {
-        env: { G0D_DATA_DIR: path.resolve(dataDir) }, timeout: 120000, maxBuffer: 65536, encoding: 'utf8',
+        env: childEnv, timeout: 120000, maxBuffer: 65536, encoding: 'utf8', windowsHide: true,
       }, (error, output) => {
-        if (error) reject(new Error('macOS Keychain could not ' + operation + ' this provider key. Open the native app and reconnect the provider if access was revoked.'));
+        if (error) reject(new Error(`${vaultLabel} could not ${operation} this provider key. Open the native app and reconnect the provider if access was revoked.`));
         else resolve(output);
       });
       child.stdin.on('error', () => {}); // The exit status reports a refused or interrupted operation.
@@ -308,6 +321,10 @@ export async function createProviderSettings(providers, keychain, { dataDir, fet
         const hasEnv = Boolean(profile.apiKeyEnv && process.env[profile.apiKeyEnv]);
         if (!hasKey && !allModels.length && !hasEnv) continue;
         const models = allModels.length ? allModels : [...(savedModels.get(provider) ?? [])];
+        const rawKey = savedKeys.get(provider) || '';
+        const keyHint = rawKey
+          ? (rawKey.length >= 12 ? `••••${rawKey.slice(-4)}` : 'Saved')
+          : (hasEnv ? `env:${profile.apiKeyEnv}` : null);
         list.push({
           provider,
           label: profile.label,
@@ -315,6 +332,10 @@ export async function createProviderSettings(providers, keychain, { dataDir, fet
           modelCount: models.length,
           models,
           storage: hasKey ? (keychain ? 'keychain' : 'session') : 'env',
+          endpoint: profile.endpoint,
+          apiKeyEnv: profile.apiKeyEnv || null,
+          keyHint,
+          canRemoveKey: hasKey,
         });
       }
       return list;
@@ -366,6 +387,41 @@ export async function createProviderSettings(providers, keychain, { dataDir, fet
         }
         applyProfileEnabledState(provider);
         return { provider, registered: [...instances.keys()], storage: keychain ? 'keychain' : 'session' };
+      });
+      pending = operation.catch(() => {});
+      return operation;
+    },
+    disconnect(body) {
+      const operation = pending.then(async () => {
+        const provider = typeof body?.provider === 'string' ? body.provider.trim().toLowerCase() : '';
+        if (!Object.hasOwn(profiles, provider)) throw Object.assign(new Error(`Choose one of: ${Object.keys(profiles).join(', ')}.`), { status: 400 });
+        const profile = profiles[provider];
+        const hadSavedKey = savedKeys.has(provider);
+        if (!hadSavedKey) {
+          throw Object.assign(new Error(
+            profile.apiKeyEnv && process.env[profile.apiKeyEnv]
+              ? `${profile.label} is configured via environment variable ${profile.apiKeyEnv} and cannot be removed from Local Vault.`
+              : `${profile.label} does not have a saved API key to remove.`
+          ), { status: 400 });
+        }
+        if (keychain) await keychain.delete(provider);
+        savedKeys.delete(provider);
+        savedModels.delete(provider);
+        if (disabledProfiles.delete(provider)) await saveToggles();
+        const removed = [];
+        for (const [id, item] of [...providers.entries()]) {
+          if (matchesProfile(item, provider)) {
+            try { item?.close?.(); } catch {}
+            providers.delete(id);
+            removed.push(id);
+          }
+        }
+        // If an env var is also configured, restore env-backed defaults cleanly
+        if (profile.apiKeyEnv && process.env[profile.apiKeyEnv]) {
+          const envInstances = prepare(provider, null, profile.defaults, { useEnv: true });
+          for (const [id, instance] of envInstances) providers.set(id, instance);
+        }
+        return { provider, label: profile.label, removed, storage: keychain ? 'keychain' : 'session' };
       });
       pending = operation.catch(() => {});
       return operation;

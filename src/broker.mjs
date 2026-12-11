@@ -29,6 +29,7 @@ import { sha256, stableJson } from './stable-json.mjs';
 export { sha256, stableJson } from './stable-json.mjs';
 import { promises as fs, constants } from 'node:fs';
 import path from 'node:path';
+import { isPathWithin, pathsEqual } from './win-native.mjs';
 
 export const MAX_TEXT_FILE_BYTES = 1024 * 1024;
 function decodeText(bytes) {
@@ -51,7 +52,7 @@ export const taskTools = task => {
   let base = task?.crewMember?.role === 'challenger' ? TOOLS.filter(tool => challengerTools.has(tool.name))
     : task?.planMode === true ? TOOLS.filter(tool => PLAN_MODE_TOOLS.has(tool.name))
       : conversationWithoutChecks(task) ? TOOLS.filter(tool => tool.name !== 'check.run') : TOOLS;
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' && process.platform !== 'win32') {
     base = base.filter(tool => !daemonTools.has(tool.name));
   }
   return (task && task.execution && task.execution.enabled === false)
@@ -188,14 +189,20 @@ export function compileGlob(pattern) {
 
 async function globWorkspace(workspace, matcher, { limit = 200, maxFileBytes = MAX_TEXT_FILE_BYTES, expectedRoot } = {}) {
   const root = await fs.realpath(workspace);
-  if (expectedRoot && root !== path.resolve(expectedRoot)) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
+  if (expectedRoot && !pathsEqual(root, path.resolve(expectedRoot))) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
   const files = [];
   let truncated = false;
   const visit = async relative => {
     if (truncated) return;
     const directory = path.join(root, relative);
-    if (await fs.realpath(directory) !== directory) throw error('SNAPSHOT_CHANGED', 'A workspace directory was redirected.');
-    const entries = (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name, 'en'));
+    if (!pathsEqual(await fs.realpath(directory), directory)) throw error('SNAPSHOT_CHANGED', 'A workspace directory was redirected.');
+    let rawEntries;
+    try { rawEntries = await fs.readdir(directory, { withFileTypes: true }); }
+    catch (err) {
+      if (['EACCES', 'EPERM', 'ENOENT'].includes(err?.code)) return;
+      throw err;
+    }
+    const entries = rawEntries.sort((a, b) => a.name.localeCompare(b.name, 'en'));
     for (const entry of entries) {
       if (truncated) break;
       const lowerName = entry.name.toLowerCase();
@@ -207,7 +214,7 @@ async function globWorkspace(workspace, matcher, { limit = 200, maxFileBytes = M
       if (!matcher(name)) continue;
       if (files.length >= limit) { truncated = true; break; }
       const filename = path.join(root, name);
-      if (await fs.realpath(filename) !== filename) throw error('SNAPSHOT_CHANGED', 'A workspace file was redirected.');
+      if (!pathsEqual(await fs.realpath(filename), filename)) throw error('SNAPSHOT_CHANGED', 'A workspace file was redirected.');
       const inspected = await fs.lstat(filename);
       if (inspected.size > maxFileBytes) continue;
       const data = await readBoundedFile(filename, maxFileBytes, 'READ_LIMIT', { expectedIdentity: inspected }).catch(err => (err?.code === 'READ_LIMIT' ? null : Promise.reject(err)));
@@ -265,7 +272,7 @@ export async function readBoundedFile(target, maxBytes = MAX_TEXT_FILE_BYTES, li
       fs.realpath(target).catch(() => null),
       fs.lstat(target).catch(() => null),
     ]);
-    if (!realAfterOpen || realAfterOpen !== path.resolve(target) || !lstatAfterOpen || lstatAfterOpen.dev !== stat.dev || lstatAfterOpen.ino !== stat.ino) {
+    if (!realAfterOpen || !pathsEqual(realAfterOpen, path.resolve(target)) || !lstatAfterOpen || lstatAfterOpen.dev !== stat.dev || lstatAfterOpen.ino !== stat.ino) {
       throw error('SYMLINK_DENIED', 'Path changed or traversed a symlink during open.');
     }
     if (expectedIdentity && (stat.dev !== expectedIdentity.dev || stat.ino !== expectedIdentity.ino || (expectedIdentity.size !== undefined && stat.size !== expectedIdentity.size) || (expectedIdentity.mtimeMs !== undefined && stat.mtimeMs !== expectedIdentity.mtimeMs))) throw error('FILE_CHANGED_DURING_READ', 'Opened file does not match the previously inspected inode.');
@@ -327,7 +334,7 @@ export async function scopedPath(workspace, relative, { writing = false, withSta
   });
   if (badPart !== undefined) throw error('PATH_DENIED', `Path component "${badPart}" is protected or traverses outside the workspace.`);
   const root = await fs.realpath(workspace);
-  if (path.resolve(workspace) !== root) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
+  if (!pathsEqual(path.resolve(workspace), root)) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
   let current = root;
   let finalStat;
   let deepestExisting = root;
@@ -345,9 +352,9 @@ export async function scopedPath(workspace, relative, { writing = false, withSta
       if (!writing && i < components.length - 1) throw cause;
     }
   }
-  if (!current.startsWith(root + path.sep)) throw error('PATH_DENIED', 'Path escapes workspace.');
+  if (!isPathWithin(current, root) || pathsEqual(current, root)) throw error('PATH_DENIED', 'Path escapes workspace.');
   const realDeepest = await fs.realpath(deepestExisting);
-  if (realDeepest !== deepestExisting || (realDeepest !== root && !realDeepest.startsWith(root + path.sep))) {
+  if (!pathsEqual(realDeepest, deepestExisting) || !isPathWithin(realDeepest, root)) {
     throw error('SYMLINK_DENIED', 'An ancestor directory was redirected via symbolic link.');
   }
   return withStat ? { target: current, stat: finalStat } : current;
@@ -368,7 +375,7 @@ export async function scopedSearchPath(workspace, rawPath) {
   });
   if (badPart !== undefined) throw error('PATH_DENIED', `Path component "${badPart}" is protected or traverses outside the workspace.`);
   const root = await fs.realpath(workspace);
-  if (path.resolve(workspace) !== root) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
+  if (!pathsEqual(path.resolve(workspace), root)) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
   let current = root;
   let finalStat = null;
   for (let i = 0; i < components.length; i++) {
@@ -383,9 +390,9 @@ export async function scopedSearchPath(workspace, rawPath) {
     if (i < components.length - 1 && !stat.isDirectory()) throw error('PATH_DENIED', 'A parent path is not a directory.');
     if (i === components.length - 1) finalStat = stat;
   }
-  if (!current.startsWith(root + path.sep)) throw error('PATH_DENIED', 'Path escapes workspace.');
+  if (!isPathWithin(current, root) || pathsEqual(current, root)) throw error('PATH_DENIED', 'Path escapes workspace.');
   const realTarget = await fs.realpath(current);
-  if (realTarget !== current || !realTarget.startsWith(root + path.sep)) {
+  if (!pathsEqual(realTarget, current) || !isPathWithin(realTarget, root)) {
     throw error('SYMLINK_DENIED', 'An ancestor directory was redirected via symbolic link.');
   }
   return { normalized: components.join('/'), isDir: Boolean(finalStat?.isDirectory()) };
@@ -427,15 +434,21 @@ function setSnapshotCacheEntry(key, entry) {
 export async function snapshotWorkspace(workspace, limits = {}) {
   const { maxFiles = 2500, maxFileBytes = 1024 * 1024, maxTotalBytes = 32 * 1024 * 1024, expectedRoot, strictSymlinks = false, strictLimits = false } = limits;
   const root = await fs.realpath(workspace);
-  if (expectedRoot && root !== path.resolve(expectedRoot)) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
+  if (expectedRoot && !pathsEqual(root, path.resolve(expectedRoot))) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
   const files = [];
   let totalBytes = 0;
   let oversizedCount = 0;
   const visit = async relative => {
     const directory = path.join(root, relative);
-    if (await fs.realpath(directory) !== directory) throw error('SNAPSHOT_CHANGED', 'A snapshot directory was redirected.');
-    const entries = (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name, 'en'));
-    if (await fs.realpath(directory) !== directory) throw error('SNAPSHOT_CHANGED', 'A snapshot directory changed during enumeration.');
+    if (!pathsEqual(await fs.realpath(directory), directory)) throw error('SNAPSHOT_CHANGED', 'A snapshot directory was redirected.');
+    let rawSnapEntries;
+    try { rawSnapEntries = await fs.readdir(directory, { withFileTypes: true }); }
+    catch (err) {
+      if (!strictSymlinks && ['EACCES', 'EPERM', 'ENOENT'].includes(err?.code)) return;
+      throw err;
+    }
+    const entries = rawSnapEntries.sort((a, b) => a.name.localeCompare(b.name, 'en'));
+    if (!pathsEqual(await fs.realpath(directory), directory)) throw error('SNAPSHOT_CHANGED', 'A snapshot directory changed during enumeration.');
     for (const entry of entries) {
       const lowerName = entry.name.toLowerCase();
       if (excluded.has(lowerName) || lowerName.startsWith('.g0d-write-')) continue;
@@ -450,7 +463,7 @@ export async function snapshotWorkspace(workspace, limits = {}) {
         continue;
       }
       const filename = path.join(root, name);
-      if (await fs.realpath(filename) !== filename) throw error('SNAPSHOT_CHANGED', 'A snapshot file was redirected.');
+      if (!pathsEqual(await fs.realpath(filename), filename)) throw error('SNAPSHOT_CHANGED', 'A snapshot file was redirected.');
       const inspected = await fs.lstat(filename);
       if (!strictLimits && inspected.size > maxFileBytes) {
         if (files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', `Project exceeds workspace snapshot limit (${maxFiles} files / ${Math.round(maxTotalBytes / (1024 * 1024))} MiB / ${Math.round(maxFileBytes / 1024)} KiB per file).`);
@@ -480,7 +493,7 @@ export async function snapshotWorkspace(workspace, limits = {}) {
         continue;
       }
       const content = await readBoundedFile(filename, maxFileBytes, 'SNAPSHOT_LIMIT', { expectedIdentity: inspected });
-      if (await fs.realpath(filename) !== filename) throw error('SNAPSHOT_CHANGED', 'A snapshot file changed during capture.');
+      if (!pathsEqual(await fs.realpath(filename), filename)) throw error('SNAPSHOT_CHANGED', 'A snapshot file changed during capture.');
       totalBytes += content.length;
       if (content.length > maxFileBytes || totalBytes > maxTotalBytes || files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', `Project exceeds workspace snapshot limit (${maxFiles} files / ${Math.round(maxTotalBytes / (1024 * 1024))} MiB / ${Math.round(maxFileBytes / 1024)} KiB per file).`);
       const decoded = decodeText(content);
@@ -1016,16 +1029,28 @@ export class Broker {
       entry.operation = { id: entry.id, taskId, callId: entry.call.id, name: entry.call.name, args: entry.call.args, argsHash: entry.argsHash, epoch, status: 'prepared', createdAt: new Date().toISOString() };
       this.store.putOperation(entry.operation, 'tool.started');
     }
+    // Deduplicate identical read-only calls within the same batch by (name, argsHash)
+    // so parallel duplicate hallucinations (e.g. 6x identical web.fetch) only run once.
+    const uniquePromises = new Map();
     const outcomes = await Promise.all(freshEntries.map(async entry => {
-      try {
-        if (this.faultInjector) await this.faultInjector('after_prepare', { taskId, operation: entry.operation });
-        this.assertCurrent(taskId, epoch, signal);
-        const result = await this._runReadOnly(task, taskId, entry.call, { signal, outbound });
-        validateTool(entry.call.name, result, { result: true });
-        return { entry, ok: true, result };
-      } catch (cause) {
-        return { entry, ok: false, cause };
+      const sig = `${entry.call.name}:${entry.argsHash}`;
+      let shared = uniquePromises.get(sig);
+      if (!shared) {
+        shared = (async () => {
+          try {
+            if (this.faultInjector) await this.faultInjector('after_prepare', { taskId, operation: entry.operation });
+            this.assertCurrent(taskId, epoch, signal);
+            const result = await this._runReadOnly(task, taskId, entry.call, { signal, outbound });
+            validateTool(entry.call.name, result, { result: true });
+            return { ok: true, result };
+          } catch (cause) {
+            return { ok: false, cause };
+          }
+        })();
+        uniquePromises.set(sig, shared);
       }
+      const res = await shared;
+      return { entry, ...res };
     }));
     const fatalCause = outcomes.find(o => !o.ok && (o.cause?.code === 'STALE_RUN' || o.cause?.simulateCrash))?.cause || null;
     if (fatalCause) {
@@ -1052,8 +1077,20 @@ export class Broker {
       } else {
         const cause = outcome.cause;
         const boundaryCategory = classifyBoundaryError(cause);
+        const isToolTimeout = !signal?.aborted && (
+          cause?.name === 'TimeoutError'
+          || cause?.cause?.name === 'TimeoutError'
+          || cause?.code === 'ABORT_ERR'
+          || cause?.name === 'AbortError'
+        );
+        const errCode = isToolTimeout
+          ? 'TOOL_TIMEOUT'
+          : (typeof cause?.code === 'string' && cause.code ? cause.code : 'TOOL_ERROR');
+        const errMsg = isToolTimeout
+          ? `${entry.operation.name} timed out before completing.`
+          : String(cause?.message || 'Tool execution failed.');
         entry.operation.status = 'failed';
-        entry.operation.result = { ok: false, error: { code: cause.code || 'TOOL_ERROR', message: cause.message, ...(boundaryCategory ? { boundaryCategory } : {}) } };
+        entry.operation.result = { ok: false, error: { code: errCode, message: errMsg, ...(boundaryCategory ? { boundaryCategory } : {}) } };
         entry.operation.finishedAt = new Date().toISOString();
         this.store.putOperation(entry.operation, 'tool.completed', { operationId: entry.id, name: entry.operation.name, status: entry.operation.status, result: entry.operation.result });
         entry.result = entry.operation.result;
@@ -1234,6 +1271,7 @@ export class Broker {
         if (srv.needsCredentials) throw error('MCP_CREDENTIALS_UNAVAILABLE', 'Reconnect this MCP server in Settings to restore its credentials.');
         operation.status = 'dispatching';
         this.store.putOperation(operation);
+
         const callRes = await callMcpServerTool(srv, call.args.tool, call.args.arguments || {}, {
           timeoutMs: call.args.timeoutMs || 15000,
           signal,
@@ -1579,11 +1617,23 @@ export class Broker {
       this.store.putOperation(operation, 'tool.completed', { operationId: id, name: operation.name, result });
       return result;
     } catch (cause) {
-      const preDispatchFailure = ['EXECUTION_DENIED', 'ISOLATION_UNAVAILABLE', 'INVALID_EXECUTION', 'INVALID_TOOL', 'PATH_DENIED', 'ENOENT', 'ENOTDIR', 'SYMLINK_DENIED', 'GH_BINARY_UNAVAILABLE', 'WORKSPACE_CHANGED', 'WORKSPACE_READ_ONLY', 'WORKSPACE_IDENTITY_CHANGED', 'EXTRA_DIR_REVOKED', 'EXTRA_DIR_UNAVAILABLE', 'PROTECTED_DIRECTORY', 'CROSS_ROOT_MOVE_DENIED', 'EXECUTION_CANCELLED', 'MCP_NOT_FOUND', 'MCP_INVALID_COMMAND', 'LOCAL_ONLY_BLOCKED', 'MCP_SPAWN_ERROR', 'MCP_INIT_ERROR', 'MCP_WRITE_ERROR', 'MCP_TOOL_ERROR'].includes(cause.code);
+      const preDispatchFailure = ['EXECUTION_DENIED', 'ISOLATION_UNAVAILABLE', 'INVALID_EXECUTION', 'INVALID_TOOL', 'PATH_DENIED', 'ENOENT', 'ENOTDIR', 'SYMLINK_DENIED', 'GH_BINARY_UNAVAILABLE', 'GH_ARGUMENTS_UNSUPPORTED', 'WORKSPACE_CHANGED', 'WORKSPACE_READ_ONLY', 'WORKSPACE_IDENTITY_CHANGED', 'EXTRA_DIR_REVOKED', 'EXTRA_DIR_UNAVAILABLE', 'PROTECTED_DIRECTORY', 'CROSS_ROOT_MOVE_DENIED', 'EXECUTION_CANCELLED', 'MCP_NOT_FOUND', 'MCP_INVALID_COMMAND', 'LOCAL_ONLY_BLOCKED', 'MCP_SPAWN_ERROR', 'MCP_INIT_ERROR', 'MCP_WRITE_ERROR', 'MCP_TOOL_ERROR', 'MCP_SANDBOX_ERROR', 'MCP_CANCELLED'].includes(cause.code);
       const uncertain = operation.effectObserved || operation.status === 'dispatching' && !preDispatchFailure && !cause.noEffect || (call.name === 'process.run' || operation.customCommands) && operation.status === 'effect_recorded';
       const boundaryCategory = classifyBoundaryError(cause);
+      const isToolTimeout = !signal?.aborted && (
+        cause?.name === 'TimeoutError'
+        || cause?.cause?.name === 'TimeoutError'
+        || cause?.code === 'ABORT_ERR'
+        || cause?.name === 'AbortError'
+      );
+      const errCode = isToolTimeout
+        ? 'TOOL_TIMEOUT'
+        : (typeof cause?.code === 'string' && cause.code ? cause.code : 'TOOL_ERROR');
+      const errMsg = isToolTimeout
+        ? `${operation.name} timed out before completing.`
+        : String(cause?.message || 'Tool execution failed.');
       operation.status = uncertain ? 'outcome_unknown' : 'failed';
-      operation.result = { ok: false, error: { code: cause.code || 'TOOL_ERROR', message: cause.message, ...(cause.actionDispatched === true ? { actionDispatched: true } : {}), ...(boundaryCategory ? { boundaryCategory } : {}) } };
+      operation.result = { ok: false, error: { code: errCode, message: errMsg, ...(cause.actionDispatched === true ? { actionDispatched: true } : {}), ...(boundaryCategory ? { boundaryCategory } : {}) } };
       operation.finishedAt = new Date().toISOString();
       this.store.putOperation(operation, 'tool.completed', { operationId: id, name: operation.name, status: operation.status, result: operation.result });
       if (cause.code === 'STALE_RUN' || uncertain || cause.simulateCrash) throw cause;

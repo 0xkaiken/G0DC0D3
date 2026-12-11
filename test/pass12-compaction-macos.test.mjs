@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promises as fs } from 'node:fs';
 import {
   DEFAULT_CONTEXT_BYTE_LIMIT,
@@ -178,7 +179,7 @@ test('Runtime does NOT auto-compact repeatedly after every user message on a lar
 });
 
 test('Native macOS app bundle config has LSApplicationCategoryType, window frame autosave, and dark startup background', async () => {
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const plist = await fs.readFile(path.join(repoRoot, 'native', 'Info.plist'), 'utf8');
   const swift = await fs.readFile(path.join(repoRoot, 'native', 'main.swift'), 'utf8');
   assert.match(plist, /<key>LSApplicationCategoryType<\/key><string>public\.app-category\.developer-tools<\/string>/);

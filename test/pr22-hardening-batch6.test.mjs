@@ -147,10 +147,8 @@ rl.on('line', line => {
 });
 `, 'utf8');
   await chmod(mockBin, 0o755);
-  t.after(() => rm(dir, { recursive: true, force: true }));
-
   const provider = new AcpHarnessProvider({ id: 'acp-cont', harnessId: 'c', label: 'C', binary: mockBin, acpArgs: [], model: 'm1', zdrClass: 'local' });
-  t.after(() => provider.close());
+  t.after(async () => { await provider.close(); await rm(dir, { recursive: true, force: true }); });
 
   // Turn 1
   await provider.turn({ task: { id: 't-cont', objective: 'Start', contractVersion: 1, workspaceKind: 'conversation', followups: [{ id: 'f1', message: 'First follow-up' }] }, history: [] }, {});
@@ -173,7 +171,8 @@ test('5, 6, 7. Rejected 4th sidecar leaves no receipt; images skip text budget; 
   const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'godmode-b6-misc-')));
   const ws = path.join(dir, 'ws');
   await mkdir(ws);
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let runtime;
+  t.after(async () => { runtime?.close(); await rm(dir, { recursive: true, force: true }); });
 
   let releaseGate;
   let gate = new Promise(res => { releaseGate = res; });
@@ -185,8 +184,7 @@ test('5, 6, 7. Rejected 4th sidecar leaves no receipt; images skip text budget; 
       return { type: 'message', finish: 'done', text: 'ok' };
     },
   };
-  const runtime = new Runtime({ dataDir: path.join(dir, 'state'), providers: new Map([['p-hold', provider]]) });
-  t.after(() => runtime.close());
+  runtime = new Runtime({ dataDir: path.join(dir, 'state'), providers: new Map([['p-hold', provider]]) });
 
   const task = await runtime.createTask({ objective: 'Main', workspace: ws, providers: ['p-hold'] });
   runtime.store.updateTask(task.id, c => { c.status = 'running'; return c; });
@@ -243,7 +241,8 @@ test('11. Steering preserves partial streamed text and thinking in persisted mod
   const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'godmode-b6-steer-partial-')));
   const ws = path.join(dir, 'ws');
   await mkdir(ws);
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let runtime;
+  t.after(async () => { runtime?.close(); await rm(dir, { recursive: true, force: true }); });
 
   let callNum = 0;
   let turn1Streaming;
@@ -262,8 +261,7 @@ test('11. Steering preserves partial streamed text and thinking in persisted mod
       return { type: 'message', finish: 'done', text: 'Pivoted cleanly.' };
     },
   };
-  const runtime = new Runtime({ dataDir: path.join(dir, 'state'), providers: new Map([['p-steer', provider]]) });
-  t.after(() => runtime.close());
+  runtime = new Runtime({ dataDir: path.join(dir, 'state'), providers: new Map([['p-steer', provider]]) });
 
   const task = await runtime.createTask({ objective: 'Initial prompt', workspace: ws, workspaceKind: 'conversation', providers: ['p-steer'], acceptance: { mode: 'owner' } });
   const runPromise = runtime.run(task.id);

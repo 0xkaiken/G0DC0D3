@@ -1356,17 +1356,153 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
   .api-key-provider { flex: 1 1 100%; }
   .connections-header { flex-wrap: wrap; }
 }
-/* ── Interactive Permission Approval Banner ────────────────── */
-.approval-banner { position: relative; z-index: 6; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; margin-bottom: 10px; padding: 12px 14px; max-width: 100%; box-sizing: border-box; border: 1px solid rgba(196, 77, 102, .30); border-radius: 12px; background: linear-gradient(135deg, #171114 0%, #0e0e11 100%); box-shadow: 0 4px 18px rgba(0, 0, 0, .38); animation: panelIn .18s ease-out; }
-.composer-shell.composer-compact .approval-banner { padding: 9px 11px; gap: 6px 10px; margin-bottom: 6px; }
-.approval-banner-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 280px; }
-.approval-banner-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.approval-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: rgba(244, 244, 245, .92); color: #09090b; border: 1px solid rgba(196, 77, 102, .34); font-size: .6875rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; flex-shrink: 0; }
-.approval-tool { padding: 1px 7px; border-radius: 5px; background: rgba(0, 0, 0, .38); border: 1px solid rgba(255, 255, 255, .12); color: var(--text); font-size: .78rem; }
-.approval-target { display: block; padding: 5px 8px; margin-top: 2px; border-radius: 6px; background: rgba(0, 0, 0, .28); border: 1px solid rgba(255, 255, 255, .08); color: var(--code); font-size: .75rem; overflow-wrap: anywhere; max-height: 72px; overflow-y: auto; }
-.approval-reason { margin: 2px 0 0; color: var(--text-secondary); font-size: .8125rem; line-height: 1.45; }
-.approval-banner-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; max-width: 100%; min-width: 0; }
-.approval-banner-actions .button { min-height: 2rem; padding: 5px 11px; font-size: .8125rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+/* ── Interactive Permission Approval Banner (!zen Editorial Card) ── */
+.approval-banner {
+  position: relative;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 13px 15px 12px;
+  max-width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--control-line);
+  border-radius: 12px;
+  background: var(--panel-soft);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, .28);
+  animation: panelIn .18s ease-out;
+}
+.approval-banner[data-risk="medium"] {
+  border-left: 2px solid color-mix(in srgb, var(--amber) 72%, var(--control-line));
+}
+.approval-banner[data-risk="high"],
+.approval-banner[data-risk="critical"] {
+  border-left: 2px solid color-mix(in srgb, var(--red) 78%, var(--control-line));
+}
+.composer-shell.composer-compact .approval-banner {
+  padding: 10px 12px 9px;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.approval-banner-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.approval-banner-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.approval-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: .8125rem;
+  font-weight: 560;
+  letter-spacing: -.01em;
+  flex-shrink: 0;
+}
+.approval-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--text-secondary);
+  flex-shrink: 0;
+}
+.approval-banner[data-risk="medium"] .approval-badge::before { background: var(--amber); }
+.approval-banner[data-risk="high"] .approval-badge::before,
+.approval-banner[data-risk="critical"] .approval-badge::before { background: var(--red); }
+.approval-tool {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line-subtle);
+  color: var(--text-secondary);
+  font: 500 .72rem/1.25 var(--mono);
+}
+.approval-banner-top .approval-risk {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font: 500 .66rem/1.25 var(--mono);
+  letter-spacing: .03em;
+  text-transform: lowercase;
+}
+.approval-target {
+  display: block;
+  padding: 7px 10px;
+  margin-top: 1px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line-subtle);
+  color: var(--text);
+  font: 450 .76rem/1.45 var(--mono);
+  overflow-wrap: anywhere;
+  max-height: 76px;
+  overflow-y: auto;
+}
+.approval-reason {
+  margin: 0;
+  color: var(--muted);
+  font-size: .78rem;
+  line-height: 1.45;
+}
+.approval-banner-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line-subtle);
+  max-width: 100%;
+  min-width: 0;
+}
+.approval-banner-actions .button {
+  height: 29px;
+  min-height: 29px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: .76rem;
+  font-weight: 520;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.approval-banner-actions .button-primary {
+  font-weight: 580;
+}
+.approval-banner-actions .button-secondary {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--text-secondary);
+}
+.approval-banner-actions .button-secondary:hover:not(:disabled) {
+  background: var(--panel-raised);
+  border-color: var(--control-line);
+  color: var(--text);
+}
+.approval-banner-actions .button-danger {
+  margin-left: auto;
+  background: transparent;
+  border-color: var(--line-subtle);
+  color: var(--muted);
+}
+.approval-banner-actions .button-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+  color: var(--red);
+}
 /* ── Live Agent Todo Checklist Strip ───────────────────────── */
 .todo-strip { margin-bottom: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-soft); overflow: hidden; animation: panelIn .16s ease-out; }
 .todo-strip-summary { display: flex; align-items: center; gap: 10px; padding: 7px 12px; list-style: none; cursor: pointer; font-size: .78rem; color: var(--text-secondary); user-select: none; }

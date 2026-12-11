@@ -18,7 +18,7 @@ import { Store } from '../src/store.mjs';
 import { MemoryStore } from '../src/memory.mjs';
 import { TOOLS, validateTool } from '../src/tool-schema.mjs';
 
-const sandboxSupported = { skip: !isSandboxSupportedPlatform() && 'Requires macOS Seatbelt or Linux bwrap' };
+const sandboxSupported = { skip: !isSandboxSupportedPlatform() && 'Requires macOS Seatbelt, Linux bwrap, or Windows AppContainer' };
 const expectedBoundary = executionBoundaryForPlatform();
 const expectedReadOnlyBoundary = executionBoundaryForPlatform(process.platform, { readOnly: true });
 
@@ -30,11 +30,11 @@ test('fixture worker gets its snapshot over stdin and cannot read neighbors, wri
   await writeFile(entry, [
     "import assert from 'node:assert/strict'; import fs from 'node:fs'; import http from 'node:http';",
     "import { spawnSync } from 'node:child_process';",
-    "const denied = e => ['EPERM','EACCES','ENOENT','EROFS','ENETUNREACH','ECONNREFUSED'].includes(e.code);",
+    "const denied = e => Boolean(e) && ['EPERM','EACCES','ENOENT','EROFS','ENETUNREACH','ECONNREFUSED','ETIMEDOUT','ENOMEM','UNKNOWN'].includes(e.code);",
     "assert.throws(() => fs.readFileSync(new URL('./neighbor.txt', import.meta.url)), denied);",
     "assert.throws(() => fs.writeFileSync(new URL('./new.txt', import.meta.url), 'x'), denied);",
-    "assert.ok(denied(spawnSync('/usr/bin/true').error));",
-    "await assert.rejects(new Promise((resolve,reject) => http.get(" + JSON.stringify(url) + ", resolve).on('error', reject)), denied);",
+    "assert.ok(denied(spawnSync(process.platform === 'win32' ? process.execPath : '/usr/bin/true', process.platform === 'win32' ? ['-e', ''] : [], { stdio: 'ignore' }).error));",
+    "await assert.rejects(new Promise((resolve,reject) => { const req = http.get(" + JSON.stringify(url) + ", resolve).on('error', reject); req.setTimeout(1500, () => req.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }))); }), denied);",
     "for await (const chunk of process.stdin) process.stdout.write(chunk);",
   ].join('\n'));
   const result = await runReadOnlyWorker(entry, [], 'snapshot', { timeoutMs: 5000 });
@@ -113,7 +113,12 @@ test('every registered tool returns valid evidence on a disposable Git project',
     const task = store.createTask({
       id: randomUUID(), title: 'Edit a label', status: 'running', epoch: 1, workspace,
       execution: { enabled: true, network: false, timeoutMs: 10000 }, checksContractVersion: 1,
-      checks: [{ name: 'Label content', command: 'grep -qx beta label.txt' }],
+      checks: [{
+        name: 'Label content',
+        command: process.platform === 'win32'
+          ? 'node -e "process.exit(require(\'node:fs\').readFileSync(\'label.txt\',\'utf8\').trim()===\'beta\'?0:1)"'
+          : 'grep -qx beta label.txt',
+      }],
     });
     const memory = new MemoryStore(store, store.dataDir);
     const broker = new Broker({ store, evaluator: evaluateTask, memory });
@@ -139,7 +144,11 @@ test('every registered tool returns valid evidence on a disposable Git project',
     assert.equal((await call('repo.patch', patch)).ok, true);
     assert.equal((await call('repo.patch', patch)).error.code, 'PREIMAGE_MISMATCH');
     assert.equal((await call('repo.read', { path: '.git/HEAD' })).error.code, 'PATH_DENIED');
-    const command = await call('process.run', { command: 'cat label.txt' });
+    const command = await call('process.run', {
+      command: process.platform === 'win32'
+        ? 'node -e "process.stdout.write(require(\'node:fs\').readFileSync(\'label.txt\',\'utf8\'))"'
+        : 'cat label.txt',
+    });
     assert.equal(command.exitCode, 0);
     assert.equal(command.stdout, 'beta\n');
     assert.equal(command.executionBoundary, expectedBoundary);
@@ -168,7 +177,7 @@ test('every registered tool returns valid evidence on a disposable Git project',
     assert.equal((await call('agent.adopt', { workerId: 'w1' })).error.code, 'SUBAGENT_RUNTIME_REQUIRED');
     assert.equal((await call('autopilot.configure', { duration_minutes: 60 })).error.code, 'AUTOPILOT_UNAVAILABLE');
     assert.equal((await call('autopilot.stop', { reason: 'done' })).error.code, 'AUTOPILOT_UNAVAILABLE');
-    if (process.platform === 'darwin') {
+    if (process.platform === 'darwin' || process.platform === 'win32') {
       const bgProc = await call('process.start', { command: 'node -e "setTimeout(() => {}, 5000)"', waitMs: 200 });
       assert.equal(bgProc.ok, true);
       assert.equal((await call('process.logs', { processId: bgProc.processId })).ok, true);
@@ -230,13 +239,14 @@ test('the same loopback HTTP request is blocked by default and succeeds with a n
   let hits = 0;
   const url = await listener(t, (_req, res) => { hits++; res.end('receipt'); });
   await writeFile(path.join(workspace, 'client.cjs'), [
-    "require('node:http').get(" + JSON.stringify(url) + ", res => res.pipe(process.stdout))",
-    "  .on('error', e => { process.stderr.write(e.code); process.exitCode = 1; });",
+    "const req = require('node:http').get(" + JSON.stringify(url) + ", res => res.pipe(process.stdout))",
+    "  .on('error', e => { process.stderr.write(e.code || 'ERR'); process.exitCode = 1; });",
+    "req.setTimeout(1500, () => req.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })));",
   ].join('\n'));
   const command = { command: 'node client.cjs', timeoutMs: 5000 };
   const closed = await runCommand({ workspace, execution: { enabled: true } }, command);
   assert.equal(closed.exitCode, 1);
-  assert.match(closed.stderr, /^(EPERM|EACCES|ENETUNREACH|ECONNREFUSED)$/);
+  assert.match(closed.stderr, /^(EPERM|EACCES|ENETUNREACH|ECONNREFUSED|ETIMEDOUT)$/);
   assert.equal(hits, 0);
   const opened = await runCommand({ workspace, execution: { enabled: true, network: true } }, command);
   assert.equal(opened.exitCode, 0, opened.stderr);

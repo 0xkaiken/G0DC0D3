@@ -1164,11 +1164,11 @@ function renderContextModeControl(task, loading = false) {
   button.dataset.contextMode = mode;
   button.classList.toggle('is-clean-slate', mode === 'clean');
   button.classList.toggle('enabled', mode !== 'clean');
-  button.disabled = loading || contextModeBusy || globalEphemeral || Boolean(active) || isCrewBusy(task) || cancelled;
+  button.disabled = loading || contextModeBusy || globalEphemeral || isCrewBusy(task) || cancelled;
   button.title = globalEphemeral
     ? 'Global Ephemeral Session is enabled: memory recall and learning are off; chat transcripts remain saved.'
     : active
-      ? 'Wait for the current turn to finish before changing context density.'
+      ? `Context density: ${meta.title} — changes apply on the next turn.`
       : `Context density: ${meta.title} — ${meta.desc}`;
   setText('#composer-context-label', globalEphemeral ? 'Clean' : meta.label);
 }
@@ -1189,6 +1189,7 @@ async function setContextMode(task = null, nextMode = 'unified') {
     toast(`Context density: ${meta.title} — ${meta.desc}`);
     return true;
   }
+  const wasActive = Boolean(ACTIVE.has(task.status) || task.draining);
   contextModeBusy = true;
   renderContextModeControl(task, false);
   try {
@@ -1199,7 +1200,7 @@ async function setContextMode(task = null, nextMode = 'unified') {
     if (selectedData && res.task && selectedData.task?.id === task.id) {
       renderSelected({ ...selectedData, task: res.task }, true);
     }
-    toast(`Context density set to ${meta.title}.`);
+    toast(wasActive ? `Context density set to ${meta.title} (applies next turn).` : `Context density set to ${meta.title}.`);
     return true;
   } catch (err) {
     toast(err?.message || 'Could not change context density.');
@@ -1416,12 +1417,13 @@ function renderApprovalBanner(task, loading = false) {
   const isSessionGrant = isFolderGrant || isCommandGrant;
   setText('#approval-title', isFolderGrant ? 'Folder access requested' : isCommandGrant ? 'Command execution requested' : 'Approval required');
   setText('#approval-tool', approval.tool || 'tool');
+  const riskLevel = approval.risk?.level || '';
+  banner.dataset.risk = riskLevel || 'low';
   const riskEl = $('#approval-risk');
   if (riskEl) {
-    const level = approval.risk?.level || '';
     const tags = Array.isArray(approval.risk?.tags) && approval.risk.tags.length ? ` · ${approval.risk.tags.join(', ')}` : '';
-    riskEl.textContent = level ? `${level.toUpperCase()} RISK${tags}` : '';
-    riskEl.className = `approval-risk ${level ? `risk-${level}` : 'hidden'}`;
+    riskEl.textContent = riskLevel ? `${riskLevel} risk${tags}` : '';
+    riskEl.className = `approval-risk ${riskLevel ? `risk-${riskLevel}` : 'hidden'}`;
   }
   const onceBtn = $('#approval-once');
   if (onceBtn) {

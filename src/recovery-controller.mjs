@@ -84,13 +84,18 @@ export function evaluateTurnProgress(rawState, {
   let nonBookkeepingCount = 0;
   let explicitArtifactWrite = false;
 
+  const obsByCallId = new Map();
+  for (const obs of observations) {
+    if (obs?.callId) obsByCallId.set(obs.callId, obs);
+  }
   for (let i = 0; i < calls.length; i++) {
     const call = calls[i];
     const name = String(call?.name || '');
-    if (ARTIFACT_WRITE_TOOLS.has(name)) explicitArtifactWrite = true;
+    const obs = (call?.id && obsByCallId.has(call.id)) ? obsByCallId.get(call.id) : observations[i];
+    if (ARTIFACT_WRITE_TOOLS.has(name) && obs?.result?.ok === true) explicitArtifactWrite = true;
     if (BOOKKEEPING_TOOLS.has(name)) continue;
     nonBookkeepingCount += 1;
-    const obsHash = observations[i]?.hash || hashToolObservation(call, observations[i]?.result);
+    const obsHash = obs?.hash || hashToolObservation(call, obs?.result);
     if (!seen.has(obsHash)) {
       seen.add(obsHash);
       newObsHashes.push(obsHash);

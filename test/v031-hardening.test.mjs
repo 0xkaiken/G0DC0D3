@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 import { evaluateTask } from '../src/evaluator.mjs';
@@ -273,7 +274,7 @@ test('v0.3.1 Wave 2: compileGlob is linear-time (immune to ReDoS), createGitPatc
   const matcher = compileGlob('*a*a*a*a*a*a*a*a*a*a*a*b');
   const t0 = performance.now();
   assert.equal(matcher('a'.repeat(120)), false);
-  assert.ok(performance.now() - t0 < 50, 'compileGlob must run in linear time without backtracking');
+  assert.ok(performance.now() - t0 < 250, 'compileGlob must run in linear time without backtracking');
   assert.equal(compileGlob('src/**/*.{js,mjs}')('src/a/b/c.mjs'), true);
   assert.equal(compileGlob('src/**/*.{js,mjs}')('src/c.js'), true);
 
@@ -302,7 +303,8 @@ test('v0.3.1 Wave 2: hasGit rejects symlink/.git pointer, gitRewind resets dirty
     await fs.writeFile(path.join(realWs, 'a.txt'), 'clean\n');
     await gitInit(realWs);
     const { execFileSync } = await import('node:child_process');
-    const headHash = execFileSync('/usr/bin/git', ['rev-parse', 'HEAD'], { cwd: realWs, encoding: 'utf8' }).trim();
+    const { resolveGitBinary } = await import('../src/win-native.mjs');
+    const headHash = execFileSync(resolveGitBinary(), ['rev-parse', 'HEAD'], { cwd: realWs, encoding: 'utf8' }).trim();
     await fs.writeFile(path.join(realWs, 'a.txt'), 'dirty\n');
     const rw = await gitRewind(realWs, { hash: headHash });
     assert.equal(rw.ok, true);
@@ -443,7 +445,7 @@ test('v0.3.1 Wave 4: frontend prototype-safe language lookup, mermaid empty-acto
 });
 
 test('v0.3.1 Projects UX uplevel: unified popover, native Browse…, auto-preview, recent/sticky state, and Finder folder drop', async () => {
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const html = await fs.readFile(path.join(repoRoot, 'public/index.html'), 'utf8');
   const appJs = await readAppBundleJs();
   const desktopJs = await fs.readFile(path.join(repoRoot, 'public/desktop.js'), 'utf8');

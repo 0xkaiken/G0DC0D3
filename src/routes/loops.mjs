@@ -11,9 +11,15 @@ import {
 import { updateLocalInferenceSettings } from '../local-inference-policy.mjs';
 import { listLoopRuns, controlLoop, pauseAllLoops } from '../loop-controls.mjs';
 
+import { findWindowsExecutableSync, resolveSpawnTarget } from '../win-native.mjs';
+
 async function pathExists(p, executable = false) {
+  if (!p) return false;
   try {
-    await fs.access(p, executable ? fsConstants.X_OK : fsConstants.F_OK);
+    const mode = process.platform === 'win32'
+      ? (executable ? fsConstants.R_OK : fsConstants.F_OK)
+      : (executable ? fsConstants.X_OK : fsConstants.F_OK);
+    await fs.access(p, mode);
     return true;
   } catch {
     return false;
@@ -22,7 +28,8 @@ async function pathExists(p, executable = false) {
 
 function safeSpawnDetached(cmd, args) {
   try {
-    const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+    const target = resolveSpawnTarget(cmd, args);
+    const child = spawn(target.command, target.args, { detached: true, stdio: 'ignore', windowsHide: true });
     child.on('error', () => {});
     child.unref();
     return true;
@@ -33,17 +40,40 @@ function safeSpawnDetached(cmd, args) {
 
 async function detectInstalledLocalStacks() {
   const isMac = process.platform === 'darwin';
+  const isWin = process.platform === 'win32';
   const home = os.homedir();
+  const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
   const ollamaCandidates = isMac
     ? [['/Applications/Ollama.app', false], ['/opt/homebrew/bin/ollama', true], ['/usr/local/bin/ollama', true]]
-    : [['/usr/local/bin/ollama', true], ['/usr/bin/ollama', true]];
-  const lmStudioCandidates = isMac ? ['/Applications/LM Studio.app'] : [];
-  const lmsCliCandidates = [
-    path.join(home, '.lmstudio', 'bin', 'lms'),
-    path.join(home, '.cache', 'lm-studio', 'bin', 'lms'),
-    '/opt/homebrew/bin/lms',
-    '/usr/local/bin/lms',
-  ];
+    : isWin
+      ? [
+          [findWindowsExecutableSync('ollama'), true],
+          [path.join(localAppData, 'Programs', 'Ollama', 'ollama.exe'), true],
+          [path.join(programFiles, 'Ollama', 'ollama.exe'), true],
+        ].filter(([p]) => Boolean(p))
+      : [['/usr/local/bin/ollama', true], ['/usr/bin/ollama', true]];
+  const lmStudioCandidates = isMac
+    ? ['/Applications/LM Studio.app']
+    : isWin
+      ? [
+          path.join(localAppData, 'Programs', 'LM Studio', 'LM Studio.exe'),
+          path.join(localAppData, 'LM-Studio', 'LM Studio.exe'),
+          path.join(programFiles, 'LM Studio', 'LM Studio.exe'),
+        ]
+      : [];
+  const lmsCliCandidates = isWin
+    ? [
+        findWindowsExecutableSync('lms'),
+        path.join(home, '.lmstudio', 'bin', 'lms.exe'),
+        path.join(home, '.cache', 'lm-studio', 'bin', 'lms.exe'),
+      ].filter(Boolean)
+    : [
+        path.join(home, '.lmstudio', 'bin', 'lms'),
+        path.join(home, '.cache', 'lm-studio', 'bin', 'lms'),
+        '/opt/homebrew/bin/lms',
+        '/usr/local/bin/lms',
+      ];
   let ollamaPath = null;
   for (const [p, isBin] of ollamaCandidates) {
     if (await pathExists(p, isBin)) { ollamaPath = p; break; }
@@ -281,10 +311,15 @@ export async function handleLoopsRoutes({
     }
     if (stack === 'lmstudio') {
       if (!installed.lmStudioInstalled && !installed.lmsCliInstalled) {
-        throw Object.assign(new Error('LM Studio is not installed in /Applications.'), { status: 400, code: 'LMSTUDIO_NOT_INSTALLED' });
+        const hint = process.platform === 'win32'
+          ? 'LM Studio is not installed on this machine yet. Install LM Studio from lmstudio.ai, then click Rescan.'
+          : 'LM Studio is not installed in /Applications.';
+        throw Object.assign(new Error(hint), { status: 400, code: 'LMSTUDIO_NOT_INSTALLED' });
       }
       if (installed.lmsCliInstalled) {
         safeSpawnDetached(installed.lmsCliPath, ['server', 'start']);
+      } else if (process.platform === 'win32' && installed.lmStudioPath) {
+        safeSpawnDetached(installed.lmStudioPath, []);
       } else {
         safeSpawnDetached('open', ['-a', 'LM Studio']);
       }

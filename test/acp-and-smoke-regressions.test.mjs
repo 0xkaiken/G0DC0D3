@@ -149,7 +149,7 @@ test('bench/smoke-deep.mjs exits nonzero and reports incomplete checks when brow
   try {
     const out = await execFileAsync(process.execPath, [path.join(ROOT, 'bench', 'smoke-deep.mjs')], {
       cwd: ROOT,
-      env: { ...process.env, G0D_BROWSER_PATH: '/usr/bin/false' },
+      env: { ...process.env, G0D_BROWSER_PATH: process.platform === 'win32' ? process.execPath : '/usr/bin/false' },
       timeout: 30000,
     });
     stdout = out.stdout;

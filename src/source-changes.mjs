@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { MAX_TEXT_FILE_BYTES, readBoundedFile, sha256, stableJson } from './broker.mjs';
 import { publishablePath } from './workspaces.mjs';
+import { pathsEqual } from './win-native.mjs';
 
 const fail = (code, message) => Object.assign(new Error(message), { code, status: 409 });
 const caseInsensitiveFs = process.platform === 'darwin' || process.platform === 'win32';
@@ -77,7 +78,7 @@ export class SourceChanges {
   }
   async root(task) {
     const root = task.sourcePath, stat = await fs.lstat(root);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || await fs.realpath(root) !== root || !same(identity(stat), task.importManifest.sourceIdentity)) throw fail('SOURCE_IDENTITY_CHANGED', 'The original project directory was replaced or redirected. Re-import it before applying.');
+    if (!stat.isDirectory() || stat.isSymbolicLink() || !pathsEqual(await fs.realpath(root), root) || !same(identity(stat), task.importManifest.sourceIdentity)) throw fail('SOURCE_IDENTITY_CHANGED', 'The original project directory was replaced or redirected. Re-import it before applying.');
     return root;
   }
   async observe(task, relative) {
@@ -87,19 +88,19 @@ export class SourceChanges {
     for (const part of parts.slice(0, -1)) {
       current = path.join(current, part);
       const stat = missing ? null : await fs.lstat(current).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
-      if (stat && (!stat.isDirectory() || stat.isSymbolicLink() || await fs.realpath(current) !== current)) throw fail('SOURCE_PATH_DENIED', `A source parent is not a plain directory: ${relative}`);
+      if (stat && (!stat.isDirectory() || stat.isSymbolicLink() || !pathsEqual(await fs.realpath(current), current))) throw fail('SOURCE_PATH_DENIED', `A source parent is not a plain directory: ${relative}`);
       missing ||= !stat; parents.push({ path: path.relative(root, current), identity: stat ? identity(stat) : null });
     }
     const target = path.join(root, relative);
     const stat = missing ? null : await fs.lstat(target).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
     if (!stat) return { content: null, hash: null, mode: null, identity: null, parents };
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || await fs.realpath(target) !== target) throw fail('SOURCE_PATH_DENIED', `Only unlinked regular source files can be applied: ${relative}`);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || !pathsEqual(await fs.realpath(target), target)) throw fail('SOURCE_PATH_DENIED', `Only unlinked regular source files can be applied: ${relative}`);
     const bytes = await readBoundedFile(target, MAX_TEXT_FILE_BYTES, 'SOURCE_FILE_LIMIT', { expectedIdentity: stat });
     let content;
     try { content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { throw fail('SOURCE_TEXT_ONLY', `Source is not UTF-8 text: ${relative}`); }
     if (bytes.includes(0)) throw fail('SOURCE_TEXT_ONLY', `Source is binary: ${relative}`);
     await this.root(task);
-    if (await fs.realpath(target) !== target) throw fail('SOURCE_IDENTITY_CHANGED', 'Source path changed during capture.');
+    if (!pathsEqual(await fs.realpath(target), target)) throw fail('SOURCE_IDENTITY_CHANGED', 'Source path changed during capture.');
     return { content, hash: sha256(bytes), mode: stat.mode & 0o777, identity: identity(stat), parents };
   }
   base(task) {
@@ -178,8 +179,10 @@ export class SourceChanges {
       if (content === null) await fs.unlink(target);
       else if (expected.hash === null) await fs.link(temporary, target); // Exclusive new-file creation; never overwrite a new owner file.
       else await fs.rename(temporary, target);
-      const directory = await fs.open(path.dirname(target), constants.O_RDONLY);
-      try { await directory.sync(); } finally { await directory.close(); }
+      if (process.platform !== 'win32') {
+        const directory = await fs.open(path.dirname(target), constants.O_RDONLY);
+        try { await directory.sync(); } finally { await directory.close(); }
+      }
     } finally { await fs.unlink(temporary).catch(cause => { if (cause.code !== 'ENOENT') throw cause; }); }
   }
   apply(id, previewId, paths) { return this.locked(id, async task => {

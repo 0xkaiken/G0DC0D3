@@ -66,14 +66,14 @@ test('Auto permission preset & Overseer AI risk judge auto-approve safe calls an
   const workspace = path.join(dataDir, 'ws');
   await mkdir(workspace, { recursive: true });
   await writeFile(path.join(workspace, 'hello.txt'), 'hi', 'utf8');
-  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  let runtime;
+  t.after(async () => { runtime?.close(); await rm(dataDir, { recursive: true, force: true }); });
 
   const worker = makeStub('worker', [
     { type: 'tool', calls: [{ id: 'c1', name: 'repo.delete', args: { path: 'hello.txt', expectedHash: '8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4' } }] },
     { type: 'message', text: 'Deleted.', finish: 'done' }
   ]);
-  const runtime = new Runtime({ dataDir, providers: new Map([['worker', worker], ['overseer-safe', safeJudge]]) });
-  t.after(() => runtime.close());
+  runtime = new Runtime({ dataDir, providers: new Map([['worker', worker], ['overseer-safe', safeJudge]]) });
   runtime.updateOverseer({ enabled: true, providerId: 'overseer-safe' });
   const task = await runtime.createTask({
     objective: 'Delete hello.txt', workspace, workspaceKind: 'conversation',
@@ -91,7 +91,8 @@ test('Specialist subagents discover custom personas, run read-only tools, and em
   await mkdir(path.join(workspace, '.g0dc0d3', 'agents'), { recursive: true });
   await writeFile(path.join(workspace, 'secret.txt'), 'token=alpha', 'utf8');
   await writeFile(path.join(workspace, '.g0dc0d3', 'agents', 'auditor.md'), '---\nname: auditor\ndescription: Custom security auditor\n---\nCheck for exposed tokens.\n', 'utf8');
-  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  let runtime;
+  t.after(async () => { runtime?.close(); await rm(dataDir, { recursive: true, force: true }); });
 
   const discovered = await discoverSubagents({ workspace });
   assert.ok(discovered.has('explore'));
@@ -113,8 +114,7 @@ test('Specialist subagents discover custom personas, run read-only tools, and em
     }
   ], { model: 'venice-uncensored-1-2', baseUrl: 'https://api.venice.ai/api/v1' });
 
-  const runtime = new Runtime({ dataDir, providers: new Map([['parent', parentModel], ['venice-uncensored', uncensoredModel]]) });
-  t.after(() => runtime.close());
+  runtime = new Runtime({ dataDir, providers: new Map([['parent', parentModel], ['venice-uncensored', uncensoredModel]]) });
   const task = await runtime.createTask({ objective: 'Audit workspace', workspace, workspaceKind: 'conversation', providers: ['parent', 'venice-uncensored'], acceptance: { mode: 'owner' } });
   const finished = await runtime.run(task.id);
   assert.ok(['completed', 'waiting_input'].includes(finished.status), `Unexpected status: ${finished.status} (${finished.blocker?.message})`);

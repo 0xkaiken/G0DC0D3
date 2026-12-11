@@ -5,11 +5,19 @@ import { existsSync, readdirSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { findWindowsExecutableSync } from './win-native.mjs';
 
 const IDLE_SHUTDOWN_MS = 15 * 60 * 1000;
 const MAX_WAV_BYTES = 25 * 1024 * 1024;
 
 function findExecutable(candidates) {
+  if (process.platform === 'win32') {
+    for (const name of candidates) {
+      const hit = findWindowsExecutableSync(name);
+      if (hit) return hit;
+    }
+    return null;
+  }
   const pathDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
   const extraDirs = [
     path.join(os.homedir(), '.local', 'bin'),
@@ -64,7 +72,7 @@ export function detectLocalWhisper() {
   }
   return {
     available: false,
-    engine: 'apple-speech',
+    engine: process.platform === 'win32' ? 'windows-speech' : process.platform === 'darwin' ? 'apple-speech' : 'browser-speech',
     model: null,
     modelPath: null,
     bin: null,

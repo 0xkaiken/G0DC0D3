@@ -72,8 +72,6 @@ rl.on('line', line => {
 });
 `, 'utf8');
   await chmod(mockBin, 0o755);
-  t.after(() => rm(dir, { recursive: true, force: true }));
-
   const provider = new AcpHarnessProvider({
     id: 'mock-unconf',
     harnessId: 'mock-unconf',
@@ -83,7 +81,10 @@ rl.on('line', line => {
     model: 'requested-frontier-model',
     zdrClass: 'local',
   });
-  t.after(() => provider.close());
+  t.after(async () => {
+    await provider.close();
+    await rm(dir, { recursive: true, force: true });
+  });
 
   const res = await provider.turn(
     { task: { id: 't-u', objective: 'Hi', effort: 'high', workspaceKind: 'conversation' }, history: [] },
@@ -103,7 +104,8 @@ rl.on('line', line => {
 
 test('3. Both thrown and returned provider errors preserve originalError, attemptHistory, and usage metadata', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'godmode-b4-err-meta-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let runtime;
+  t.after(async () => { runtime?.close(); await rm(dir, { recursive: true, force: true }); });
 
   const meta = {
     code: 'PROVIDER_CONFIGURATION',
@@ -129,11 +131,10 @@ test('3. Both thrown and returned provider errors preserve originalError, attemp
     async turn() { return { type: 'error', ...meta }; },
   };
 
-  const runtime = new Runtime({
+  runtime = new Runtime({
     dataDir: path.join(dir, 'state'),
     providers: new Map([['p-throw', pThrow], ['p-return', pReturn]]),
   });
-  t.after(() => runtime.close());
 
   for (const pid of ['p-throw', 'p-return']) {
     const ws = path.join(dir, `ws-${pid}`);
@@ -158,7 +159,8 @@ test('4. Inner transient retry increments physicalAttempts for every actual prov
   const dir = await mkdtemp(path.join(tmpdir(), 'godmode-b4-phys-'));
   const ws = path.join(dir, 'ws');
   await mkdir(ws);
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let runtime;
+  t.after(async () => { runtime?.close(); await rm(dir, { recursive: true, force: true }); });
 
   let dispatches = 0;
   const provider = {
@@ -172,8 +174,7 @@ test('4. Inner transient retry increments physicalAttempts for every actual prov
       return { type: 'message', finish: 'done', text: 'Recovered on inner retry.' };
     },
   };
-  const runtime = new Runtime({ dataDir: path.join(dir, 'state'), providers: new Map([['p-flaky', provider]]) });
-  t.after(() => runtime.close());
+  runtime = new Runtime({ dataDir: path.join(dir, 'state'), providers: new Map([['p-flaky', provider]]) });
 
   const task = await runtime.createTask({
     objective: 'Hello',

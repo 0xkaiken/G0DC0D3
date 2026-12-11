@@ -14,7 +14,8 @@ test('1. Revoking task permissions stops an already-running sidecar before its n
   const ws = path.join(dir, 'ws');
   await mkdir(ws);
   await writeFile(path.join(ws, 'secret.txt'), 'TOP_SECRET_DATA\n');
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let runtime;
+  t.after(async () => { runtime?.close(); await rm(dir, { recursive: true, force: true }); });
 
   let releaseTurn1;
   const turn1Started = new Promise(res => { releaseTurn1 = res; });
@@ -41,8 +42,7 @@ test('1. Revoking task permissions stops an already-running sidecar before its n
     },
   };
 
-  const runtime = new Runtime({ dataDir: path.join(dir, 'state'), providers: new Map([['p-sidecar', provider]]) });
-  t.after(() => runtime.close());
+  runtime = new Runtime({ dataDir: path.join(dir, 'state'), providers: new Map([['p-sidecar', provider]]) });
 
   const task = await runtime.createTask({
     objective: 'Main task',
@@ -137,8 +137,6 @@ rl.on('line', line => {
 });
 `, 'utf8');
   await chmod(mockBin, 0o755);
-  t.after(() => rm(dir, { recursive: true, force: true }));
-
   const provider = new AcpHarnessProvider({
     id: 'mock-acp-edit',
     harnessId: 'mock-edit',
@@ -148,7 +146,7 @@ rl.on('line', line => {
     model: 'm1',
     zdrClass: 'local',
   });
-  t.after(() => provider.close());
+  t.after(async () => { await provider.close(); await rm(dir, { recursive: true, force: true }); });
 
   // Turn 1: followup says "Use blue"
   await provider.turn({
@@ -185,7 +183,8 @@ test('4 & 5. Parallel requests deduplicate messageId, reject conflicting reuse, 
   const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'godmode-b5-parallel-')));
   const ws = path.join(dir, 'ws');
   await mkdir(ws);
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let runtime;
+  t.after(async () => { runtime?.close(); await rm(dir, { recursive: true, force: true }); });
 
   let sidecarCalls = 0;
   let capturedAttachments = null;
@@ -200,8 +199,7 @@ test('4 & 5. Parallel requests deduplicate messageId, reject conflicting reuse, 
       return { type: 'message', finish: 'done', text: 'Saw attachment.' };
     },
   };
-  const runtime = new Runtime({ dataDir: path.join(dir, 'state'), providers: new Map([['p-par', provider]]) });
-  t.after(() => runtime.close());
+  runtime = new Runtime({ dataDir: path.join(dir, 'state'), providers: new Map([['p-par', provider]]) });
 
   const task = await runtime.createTask({ objective: 'Main', workspace: ws, providers: ['p-par'] });
   // Mark task running so submitMessage takes the parallel path
@@ -240,7 +238,8 @@ test('6 & 7. Subagent worktree tools accept optional expectedHash and resolve mu
   await writeFile(path.join(ws, 'swap.txt'), 'alpha\nbeta\n');
   await writeFile(path.join(ws, 'old.txt'), 'move me\n');
   await writeFile(path.join(ws, 'trash.txt'), 'delete me\n');
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let runtime;
+  t.after(async () => { runtime?.close(); await rm(dir, { recursive: true, force: true }); });
 
   // Verify shared applyPatchText handles swap multi-hunk cleanly
   assert.equal(
@@ -273,8 +272,7 @@ test('6 & 7. Subagent worktree tools accept optional expectedHash and resolve mu
     },
   };
 
-  const runtime = new Runtime({ dataDir: path.join(dir, 'state'), providers: new Map([['p-wt', provider]]) });
-  t.after(() => runtime.close());
+  runtime = new Runtime({ dataDir: path.join(dir, 'state'), providers: new Map([['p-wt', provider]]) });
   const task = await runtime.createTask({ objective: 'Worktree ops', workspace: ws, providers: ['p-wt'] });
 
   const { result, session } = await runSpecialistSubagent({

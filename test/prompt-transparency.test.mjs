@@ -141,13 +141,16 @@ test('transparency HTTP API persists overrides and injects them into live OpenAI
   });
   await new Promise(resolve => mockUpstream.listen(0, '127.0.0.1', resolve));
   const upstreamPort = mockUpstream.address().port;
-  t.after(() => new Promise(resolve => mockUpstream.close(resolve)));
-
   const dataDir = mkdtempSync(join(tmpdir(), 'g0d-trans-test-'));
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  let app;
+  t.after(async () => {
+    delete process.env.G0D_MOCK_TRANS_KEY;
+    await app?.close?.();
+    await new Promise(resolve => mockUpstream.close(resolve));
+    rmSync(dataDir, { recursive: true, force: true });
+  });
 
   process.env.G0D_MOCK_TRANS_KEY = 'test-key';
-  t.after(() => { delete process.env.G0D_MOCK_TRANS_KEY; });
   const mockProvider = new HttpProvider({
     id: 'mock-live',
     label: 'Mock OpenAI Chat',
@@ -157,13 +160,12 @@ test('transparency HTTP API persists overrides and injects them into live OpenAI
     apiKeyEnv: 'G0D_MOCK_TRANS_KEY',
     timeoutMs: 10000,
   });
-  const app = await createApp({
+  app = await createApp({
     dataDir,
     providers: new Map([[mockProvider.id, mockProvider]]),
     auth: false,
   });
   const baseUrl = await app.listen(0);
-  t.after(() => app.close());
 
   const reqJson = async (method, path, body) => {
     const r = await fetch(`${baseUrl}${path}`, {
@@ -239,11 +241,14 @@ test('transparency HTTP API persists overrides and injects them into live OpenAI
 
 test('macOS security hardening: HTTP headers, session brute-force rate limit, 0700/0600 storage, hardened runtime & Keychain', async (t) => {
   const dataDir = mkdtempSync(join(tmpdir(), 'g0d-sec-test-'));
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  let app;
+  t.after(async () => {
+    await app?.close?.();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
 
-  const app = await createApp({ dataDir, auth: true });
+  app = await createApp({ dataDir, auth: true });
   const baseUrl = await app.listen(0);
-  t.after(() => app.close());
 
   // 1. Defense-in-depth HTTP headers
   const health = await fetch(`${baseUrl}/api/health`);
@@ -274,9 +279,11 @@ test('macOS security hardening: HTTP headers, session brute-force rate limit, 07
   assert.equal(throttled.status, 429);
   assert.equal(throttled.headers.get('retry-after'), '60');
 
-  // 3. Storage permissions: 0700 dataDir, 0600 SQLite database
-  assert.equal(statSync(dataDir).mode & 0o077, 0);
-  assert.equal(statSync(join(dataDir, 'state.sqlite')).mode & 0o177, 0);
+  // 3. Storage permissions: 0700 dataDir, 0600 SQLite database (POSIX mode bits)
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(dataDir).mode & 0o077, 0);
+    assert.equal(statSync(join(dataDir, 'state.sqlite')).mode & 0o177, 0);
+  }
 
   // 4. Native macOS hardening static checks (entitlements, Keychain, WKWebView, build script)
   const entitlements = readFileSync(new URL('../native/G0DM0D3.entitlements', import.meta.url), 'utf8');

@@ -546,8 +546,9 @@ details[open] > .thinking-summary .thinking-hover-hint {
 /* Live work elapsed timer + expandable Overseer receipts & audited drafts */
 .live-work-elapsed {
   margin-left: auto;
-  font-family: var(--mono);
-  font-size: .72rem;
+  font-family: var(--font);
+  font-size: .74rem;
+  font-weight: 500;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -868,9 +869,11 @@ details[open] > .thinking-summary .thinking-hover-hint {
   flex-shrink: 0;
 }
 .live-rail-count {
-  font-family: var(--mono);
-  font-size: .72rem;
+  font-family: var(--font);
+  font-size: .74rem;
+  font-weight: 500;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
   padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--line-subtle, var(--line));
@@ -937,11 +940,16 @@ details[open] > .thinking-summary .thinking-hover-hint {
 .live-rail-count-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  padding: 2px 7px;
   cursor: pointer;
   background: transparent;
-  color: inherit;
-  font: inherit;
+  color: var(--muted);
+  font-family: var(--font);
+  font-size: .74rem;
+  font-weight: 500;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
 }
 .live-rail-count-btn:hover {
   border-color: var(--control-line, var(--line));

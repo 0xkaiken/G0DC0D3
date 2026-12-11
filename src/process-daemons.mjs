@@ -77,8 +77,8 @@ export class ProcessDaemonPool {
   async start(task, { command, cwd = '.', waitMs = 1500 } = {}, { signal = null, privacy = null } = {}) {
     const grant = validateExecution(task.execution);
     if (!grant.enabled) throw fault('EXECUTION_DENIED', 'The owner has not enabled command execution for this task.');
-    if (!isSandboxSupportedPlatform() || process.platform !== 'darwin') {
-      throw fault('ISOLATION_UNAVAILABLE', 'Sandboxed background daemons currently require macOS Seatbelt.');
+    if (!isSandboxSupportedPlatform() || (process.platform !== 'darwin' && process.platform !== 'win32')) {
+      throw fault('ISOLATION_UNAVAILABLE', 'Sandboxed background daemons require macOS Seatbelt or Windows AppContainer.');
     }
     if (typeof command !== 'string' || !command.trim() || command.includes('\0') || command.length > RUNNER_LIMITS.maxCommandChars) {
       throw fault('INVALID_TOOL', 'Command must be nonempty and at most 16000 characters.');

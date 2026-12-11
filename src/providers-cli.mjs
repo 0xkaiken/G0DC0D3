@@ -34,6 +34,7 @@ import {
   createAcpSandboxHandlers
 } from './acp-client.mjs';
 import { normalizeCalls, providerCapabilities, formatThinking, cliEnvironments, canonicalTools, toolAliases, decisionSchema, inferProviderTier, HttpProvider } from './providers-http.mjs';
+import { killProcessTree, resolveSpawnTarget } from './win-native.mjs';
 
 export function normalizeCliSettings(kind, raw = {}) {
   const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -160,7 +161,8 @@ export class CodexProvider {
       // must never spawn a late child or fall back to process.env inheritance.
       if(this.closed||cliEnvironments.get(this)!==environment){reject(Object.assign(new Error('Codex provider is closed'),{code:'PROVIDER_CLOSED',retryable:false}));return;}
       if(signal?.aborted){reject(Object.assign(new Error('Codex bridge cancelled'),{code:'cancelled'}));return;}
-      const child=spawn(this.binary,args,{stdio:['pipe','pipe','pipe'],env:environment,detached:process.platform!=='win32'});
+      const spawnTarget = resolveSpawnTarget(this.binary, args, { env: environment });
+      const child=spawn(spawnTarget.command,spawnTarget.args,{stdio:['pipe','pipe','pipe'],env:environment,detached:process.platform!=='win32',windowsHide:true,...(spawnTarget.options||{})});
       const outChunks=[],errChunks=[];
       let outBytes=0,errBytes=0,settled=false,killTimer,terminating=false,closed=false,resolveExit,streamBuf='';
       const streamDecoder = new StringDecoder('utf8');
@@ -170,14 +172,21 @@ export class CodexProvider {
         // A reaped leader may still have descendants holding its inherited pipes.
         // Keep terminating the owned process group until the close event, not just exit.
         if(terminating||closed||!Number.isInteger(child.pid))return;terminating=true;
-        try{if(process.platform!=='win32')process.kill(-child.pid,'SIGTERM');else child.kill('SIGTERM');}catch{}
-        killTimer=setTimeout(()=>{try{if(process.platform!=='win32')process.kill(-child.pid,'SIGKILL');else child.kill('SIGKILL');}catch{}},500);
+        try{if(process.platform!=='win32')process.kill(-child.pid,'SIGTERM');else killProcessTree(child.pid,'SIGTERM');}catch{}
+        killTimer=setTimeout(()=>{try{if(process.platform!=='win32')process.kill(-child.pid,'SIGKILL');else killProcessTree(child.pid,'SIGKILL');}catch{}},500);
       };
       const record={child,exited,terminate:kill};this.children.add(record);
       const done=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);error?reject(error):resolve(value);};
-      const abort=()=>{kill();done(Object.assign(new Error('Codex bridge cancelled'),{code:'cancelled'}));};
+      const abort=()=>{
+        kill();
+        const isTimeout = signal?.reason?.name === 'TimeoutError' || signal?.reason?.code === 'PROVIDER_TIMEOUT' || signal?.reason?.code === 'ETIMEDOUT';
+        done(isTimeout
+          ? Object.assign(new Error('Codex bridge timed out'), { code: 'PROVIDER_TIMEOUT', retryable: true })
+          : Object.assign(new Error('Codex bridge cancelled'), { code: 'cancelled' }));
+      };
       const cliTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
-      const timer=setTimeout(()=>{kill();done(Object.assign(new Error('Codex bridge timed out'),{code:'ETIMEDOUT'}));},cliTimeoutMs);
+      const timer=setTimeout(()=>{kill();done(Object.assign(new Error('Codex bridge timed out'),{code:'ETIMEDOUT',retryable:true}));},cliTimeoutMs);
+      timer.unref?.();
       signal?.addEventListener('abort',abort,{once:true});
       child.on('error',e=>{
         closed=true;clearTimeout(killTimer);this.children.delete(record);resolveExit();
@@ -360,6 +369,9 @@ export class ClaudeCodeProvider extends CodexProvider {
         if (/rate\s*limit|too many requests|429|overloaded|529|capacity|try again later/i.test(resHint)) {
           throw Object.assign(new Error('Claude Code hit a temporary rate limit or capacity spike; retrying.'), { code: 'rate_limit', retryable: true });
         }
+        if (/50[0234]|internal server error|bad gateway|service unavailable|econnreset|etimedout|und_err_|socket hang up|fetch failed|timed out/i.test(resHint)) {
+          throw Object.assign(new Error('Claude Code hit a transient server or network error; retrying.'), { code: 'PROVIDER_ERROR', retryable: true });
+        }
         throw Object.assign(new Error('Claude Code could not complete the planner request. Check CLI sign-in, model access and usage limits.'),{code:'provider_configuration',retryable:false});
       }
       const value=result.structured_output;
@@ -500,24 +512,32 @@ function runSubprocessPlanner(owner, { args, cwd, signal, turnTimeoutMs, timeout
   return new Promise((resolve, reject) => {
     if (owner?.closed || !cliEnvironments.has(owner)) { reject(Object.assign(new Error(`${label} provider is closed.`), { code: 'PROVIDER_CLOSED', retryable: false })); return; }
     if (signal?.aborted) { reject(Object.assign(new Error(`${label} bridge cancelled`), { code: 'cancelled' })); return; }
-    const child = spawn(owner.binary, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env, detached: process.platform !== 'win32' });
+    const spawnTarget = resolveSpawnTarget(owner.binary, args, { env });
+    const child = spawn(spawnTarget.command, spawnTarget.args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env, detached: process.platform !== 'win32', windowsHide: true, ...(spawnTarget.options || {}) });
     const outChunks = [];
     let outBytes = 0, settled = false, closed = false, terminating = false, killTimer, resolveExit;
     const exited = new Promise(done => { resolveExit = done; });
     const kill = () => {
       if (terminating || closed || !Number.isInteger(child.pid)) return;
       terminating = true;
-      try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGTERM'); else child.kill('SIGTERM'); } catch {}
-      killTimer = setTimeout(() => { try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); } catch {} }, 500);
+      try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGTERM'); else killProcessTree(child.pid, 'SIGTERM'); } catch {}
+      killTimer = setTimeout(() => { try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL'); else killProcessTree(child.pid, 'SIGKILL'); } catch {} }, 500);
     };
     const record = { child, exited, terminate: kill };
     owner.children.add(record);
     const done = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', abort); error ? reject(error) : resolve(value); };
-    const abort = () => { kill(); done(Object.assign(new Error(`${label} bridge cancelled`), { code: 'cancelled' })); };
+    const abort = () => {
+      kill();
+      const isTimeout = signal?.reason?.name === 'TimeoutError' || signal?.reason?.code === 'PROVIDER_TIMEOUT' || signal?.reason?.code === 'ETIMEDOUT';
+      done(isTimeout
+        ? Object.assign(new Error(`${label} bridge timed out`), { code: 'PROVIDER_TIMEOUT', retryable: true })
+        : Object.assign(new Error(`${label} bridge cancelled`), { code: 'cancelled' }));
+    };
     const cliTimeoutMs = Number.isFinite(timeoutOverrideMs) && timeoutOverrideMs > 0
       ? timeoutOverrideMs
       : (Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(owner.timeoutMs, turnTimeoutMs) : owner.timeoutMs);
-    const timer = setTimeout(() => { kill(); done(Object.assign(new Error(`${label} bridge timed out`), { code: 'ETIMEDOUT' })); }, cliTimeoutMs);
+    const timer = setTimeout(() => { kill(); done(Object.assign(new Error(`${label} bridge timed out`), { code: 'ETIMEDOUT', retryable: true })); }, cliTimeoutMs);
+    timer.unref?.();
     signal?.addEventListener('abort', abort, { once: true });
     child.on('error', () => {
       closed = true; clearTimeout(killTimer); owner.children.delete(record); resolveExit();
@@ -548,8 +568,10 @@ function runSubprocessPlanner(owner, { args, cwd, signal, turnTimeoutMs, timeout
         const resetMatch = errSnippet.match(/resets?\s+in\s+[0-9]+[mh](?:[0-9]+[ms])?/i);
         const resetHint = resetMatch ? ` (${resetMatch[0]})` : '';
         done(Object.assign(new Error(`${label} CLI quota reached${resetHint}. Switch models or wait before retrying.`), { code: 'quota_exhausted', retryable: true, quotaExhausted: true, retryAfterMs: 300000 }));
-      } else if (/429|rate[\s_-]?limit|quota|too many requests|resource_exhausted|overloaded|temporarily unavailable/i.test(lowerErr)) {
+      } else if (/429|rate[\s_-]?limit|quota|too many requests|resource_exhausted|overloaded|529|temporarily unavailable/i.test(lowerErr)) {
         done(Object.assign(new Error(`${label} CLI is temporarily rate-limited or overloaded.`), { code: 'rate_limit', retryable: true, retryAfterMs: 2500 }));
+      } else if (/50[0234]|internal server error|bad gateway|service unavailable|econnreset|econnrefused|etimedout|und_err_|socket hang up|fetch failed|network error/i.test(lowerErr)) {
+        done(Object.assign(new Error(`${label} CLI hit a transient server or network error.`), { code: 'PROVIDER_ERROR', retryable: true, retryAfterMs: 2000 }));
       } else if (/not logged in|unauthenticated|sign[\s-]?in|login required|expired token|invalid credentials/i.test(lowerErr)) {
         const hint = label === 'Antigravity' ? ' Run `agy login` to re-authenticate.' : '';
         done(Object.assign(new Error(`${label} CLI authentication required.${hint}`), { code: 'provider_configuration', retryable: false }));
@@ -1764,6 +1786,16 @@ export class AcpHarnessProvider {
       entry.followupsCount = followups.length;
       entry.followupsHash = followupsPrefixHash(followups.length);
 
+      if (!String(res.text || '').trim() && !(Array.isArray(res.toolCalls) && res.toolCalls.length > 0)) {
+        return {
+          type: 'error',
+          code: 'provider_incomplete',
+          retryable: true,
+          message: 'ACP harness returned an empty response.',
+          usage: res.usage,
+          model: entry.effectiveModel ?? null,
+        };
+      }
       const refused = detectRefusal({ type: 'message', text: res.text });
       if (refused) {
         await this.acpPool.drop(effectiveKey).catch(() => {});
@@ -1978,14 +2010,16 @@ function runClaudePlanner(owner,{args,cwd,signal,turnTimeoutMs,input}) {
     const baseEnv = cliEnvironments.get(owner);
     if(owner?.closed || !baseEnv){reject(Object.assign(new Error('Claude Code provider is closed.'),{code:'PROVIDER_CLOSED',retryable:false}));return;}
     if(signal?.aborted){reject(Object.assign(new Error('Claude Code bridge cancelled'),{code:'cancelled'}));return;}
-    const child=spawn(owner.binary,args,{cwd,stdio:['pipe','pipe','pipe'],env:claudeSubscriptionEnvironment(baseEnv),detached:process.platform!=='win32'});
+    const claudeEnv = claudeSubscriptionEnvironment(baseEnv);
+    const spawnTarget = resolveSpawnTarget(owner.binary, args, { env: claudeEnv });
+    const child=spawn(spawnTarget.command,spawnTarget.args,{cwd,stdio:['pipe','pipe','pipe'],env:claudeEnv,detached:process.platform!=='win32',windowsHide:true,...(spawnTarget.options||{})});
     const outChunks = [];
     let outBytes = 0, errSnippet = '', settled = false, closed = false, terminating = false, killTimer, resolveExit;
     const exited=new Promise(done=>{resolveExit=done;});
     const kill=()=>{
       if(terminating||closed||!Number.isInteger(child.pid))return;terminating=true;
-      try{if(process.platform!=='win32')process.kill(-child.pid,'SIGTERM');else child.kill('SIGTERM');}catch{}
-      killTimer=setTimeout(()=>{try{if(process.platform!=='win32')process.kill(-child.pid,'SIGKILL');else child.kill('SIGKILL');}catch{}},500);
+      try{if(process.platform!=='win32')process.kill(-child.pid,'SIGTERM');else killProcessTree(child.pid,'SIGTERM');}catch{}
+      killTimer=setTimeout(()=>{try{if(process.platform!=='win32')process.kill(-child.pid,'SIGKILL');else killProcessTree(child.pid,'SIGKILL');}catch{}},500);
     };
     const record={child,exited,terminate:kill};owner.children.add(record);
     const done=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);error?reject(error):resolve(value);};

@@ -73,5 +73,4 @@ if (!first || first.startsWith('-')) {
   process.argv = [process.argv[0], process.argv[1], ...injected];
 }
 
-const cliPath = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
-await import(cliPath);
+await import(new URL('../src/cli.mjs', import.meta.url).href);

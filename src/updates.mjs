@@ -820,7 +820,7 @@ export function createUpdateManager({
       let actualSha256;
       try {
         actualSha256 = await hashFileSha256(receipt.path, copy).catch(() => null);
-        await copy.chmod(0o400);
+        if (platform !== 'win32') await copy.chmod(0o400);
       } finally {
         await copy.close();
       }
@@ -861,13 +861,16 @@ export function createUpdateManager({
         const mountedSigRes = await execFileAsync('codesign', ['-dvv', mountedApp], { timeout: 30000 });
         const mountedSigOut = `${mountedSigRes.stdout || ''}\n${mountedSigRes.stderr || ''}`;
         let installedTeamId = null;
+        let installedAdhoc = false;
         try {
           const curSigRes = await execFileAsync('codesign', ['-dvv', targetApp], { timeout: 15000 });
-          installedTeamId = parseMacCodesignDetails(`${curSigRes.stdout || ''}\n${curSigRes.stderr || ''}`).teamId;
+          const installedSig = parseMacCodesignDetails(`${curSigRes.stdout || ''}\n${curSigRes.stderr || ''}`);
+          installedTeamId = installedSig.teamId;
+          installedAdhoc = Boolean(installedSig.adhoc);
         } catch {}
-        // If both the currently running app and the SHA-256-verified DMG are ad-hoc signed,
+        // If both the currently running app and the SHA-256-verified DMG are confirmed ad-hoc signed,
         // do not silently auto-replace; cleanly fall back to opening the verified DMG in Finder.
-        if (!installedTeamId && parseMacCodesignDetails(mountedSigOut).adhoc) {
+        if (installedAdhoc && !installedTeamId && parseMacCodesignDetails(mountedSigOut).adhoc) {
           if (mountPoint) {
             await execFileAsync('hdiutil', ['detach', mountPoint, '-quiet']).catch(() => {});
             mountPoint = null;

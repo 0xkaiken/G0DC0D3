@@ -13,8 +13,8 @@ export function classifyProviderFailure(message, codes = []) {
     return { code: 'authentication', retryable: false };
   if (/RATE_LIMIT|TOO_MANY_REQUESTS|\b429\b/.test(code) || /rate limit(?:ed| exceeded)?|too many requests|(?:status|http)\s*429\b/i.test(text))
     return { code: 'rate_limit', retryable: true };
-  if (/ETIMEDOUT|TIMEOUT|SERVICE_UNAVAILABLE|SERVER_OVERLOADED|INTERNAL_SERVER_ERROR/.test(code)
-    || /request timed out|connection (?:reset|timed out)|service (?:temporarily )?unavailable|server (?:is )?overloaded|(?:status|http)\s*50[234]\b/i.test(text))
+  if (/ETIMEDOUT|TIMEOUT|ECONNRESET|ECONNREFUSED|UND_ERR_|OVERLOADED_ERROR|SERVICE_UNAVAILABLE|SERVER_OVERLOADED|INTERNAL_SERVER_ERROR/.test(code)
+    || /request timed out|connection (?:reset|timed out|refused)|socket hang up|fetch failed|service (?:temporarily )?unavailable|server (?:is )?overloaded|internal server error|bad gateway|(?:status|http)\s*(?:500|502|503|504|529)\b/i.test(text))
     return { code: 'PROVIDER_ERROR', retryable: true };
   return { code: 'provider_failure', retryable: false };
 }

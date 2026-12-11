@@ -19,6 +19,7 @@ import { previewWorkspace } from './workspaces.mjs';
 import { resolveCatalogEntry } from './model-catalog.mjs';
 import { gitInit, gitCommit } from './git.mjs';
 import { routeUltraPlinian } from './ultra-router.mjs';
+import { spawnWindowsKeepAwake } from './win-native.mjs';
 
 function normalizeUsageTokens(usage) {
   if (!usage || typeof usage !== 'object') return { input: 0, output: 0 };
@@ -408,7 +409,7 @@ export async function probeHardwareProfile({ dataDir = process.cwd(), execFileIm
     freeDiskGb,
     tierId,
     tierLabel: tier.label,
-    supportsCaffeinate: platform === 'darwin',
+    supportsCaffeinate: platform === 'darwin' || platform === 'win32',
   };
 }
 
@@ -616,8 +617,28 @@ export class DreamManager {
       } catch {
         this.caffeinateProc = null;
       }
+    } else if (anyRunning && os.platform() === 'win32' && !this.caffeinateProc) {
+      this.caffeinateProc = { pending: true };
+      void spawnWindowsKeepAwake(process.pid).then(proc => {
+        if (!proc || ![...this.dreams.values()].some(d => d.status === 'running')) {
+          try { proc?.stdin?.end(); } catch {}
+          try { proc?.kill('SIGTERM'); } catch {}
+          if (this.caffeinateProc?.pending) this.caffeinateProc = null;
+          return;
+        }
+        proc.on?.('exit', () => {
+          if (this.caffeinateProc === proc) this.caffeinateProc = null;
+        });
+        proc.on?.('error', () => {
+          if (this.caffeinateProc === proc) this.caffeinateProc = null;
+        });
+        this.caffeinateProc = proc;
+      }).catch(() => {
+        if (this.caffeinateProc?.pending) this.caffeinateProc = null;
+      });
     } else if (!anyRunning && this.caffeinateProc) {
-      try { this.caffeinateProc.kill('SIGTERM'); } catch {}
+      try { this.caffeinateProc.stdin?.end?.(); } catch {}
+      try { this.caffeinateProc.kill?.('SIGTERM'); } catch {}
       this.caffeinateProc = null;
     }
   }

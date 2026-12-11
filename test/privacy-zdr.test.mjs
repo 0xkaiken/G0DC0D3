@@ -111,7 +111,8 @@ test('Zero-Telemetry Structural Audit: zero analytics SDKs, zero phone-home URLs
       const permitted = ALLOWED_HOSTS.has(host)
         || (name === 'updates.mjs' && UPDATES_ONLY_HOSTS.has(host))
         || (name === 'local-providers.mjs' && LOCAL_HF_ONLY_HOSTS.has(host))
-        || (name === 'widget-engine.mjs' && WIDGET_ONLY_HOSTS.has(host));
+        || (name === 'widget-engine.mjs' && WIDGET_ONLY_HOSTS.has(host))
+        || (name === 'win-native.mjs' && host === 'schemas.microsoft.com');
       assert.equal(permitted, true, `Unexpected outbound host "${host}" in src/${name}`);
     }
   }

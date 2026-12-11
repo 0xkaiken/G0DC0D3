@@ -9,7 +9,7 @@ import { providerIdentity } from './routing.mjs';
 import { extractDeclineSignature, buildConclaveLeaderboard, eloRankTier, providerDomainStats } from './learning.mjs';
 import { deleteTaskVisualizer } from './visualizer.mjs';
 import { DEFAULT_OVERSEER_SETTINGS, OVERSEER_POSTURES, normalizeOverseerSettings, scoreOverseerSuitability, coachTrajectory } from './overseer.mjs';
-import { DEFAULT_OVERWATCH_SETTINGS, OVERWATCH_MODES, OVERWATCH_SCHEDULE_PRESETS, MAX_HISTORY_REPORTS, MAX_ACTIVE_ALERTS, normalizeOverwatchSettings, recommendOverwatchSweepModel, inspectLiveToolEvent, runOverwatchSweep, computeNextOverwatchRun, describeOverwatchSchedule } from './overwatch.mjs';
+import { DEFAULT_OVERWATCH_SETTINGS, OVERWATCH_MODES, OVERWATCH_SCHEDULE_PRESETS, MAX_HISTORY_REPORTS, MAX_ACTIVE_ALERTS, normalizeOverwatchSettings, recommendOverwatchSweepModel, inspectLiveToolEvent, runOverwatchSweep, runTaskOverwatchScan, computeNextOverwatchRun, describeOverwatchSchedule } from './overwatch.mjs';
 import { DEFAULT_ADVISOR_SETTINGS, ADVISOR_MODES, MAX_PROPOSALS, MAX_DISMISSED, normalizeAdvisorSettings, runAdvisorAnalysis, applyAdvisorProposal } from './overseer-advisor.mjs';
 import { DEFAULT_TRANSPARENCY_CONFIG, normalizeTransparencyConfig, buildTransparencySnapshot } from './prompt-transparency.mjs';
 import { ROUTER_DOMAINS, DEFAULT_ROUTER_SETTINGS, normalizeRouterSettings, loadBenchmarkMatrix, classifyPromptDomain, routeUltraPlinian, buildDomainLeaderboards } from './ultra-router.mjs';
@@ -786,6 +786,59 @@ export class RuntimeOverseerOpsMixin {
         }
       }
       return { ok: true, report, overwatch: this.getOverwatch() };
+    } finally {
+      this._bgSweepControllers.delete(ctrl);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      this._overwatchSweepRunning = false;
+    }
+  }
+  async runTaskOverwatchScanNow(taskId, { trigger = 'task_scan', signal } = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const cleanId = String(taskId || '').trim();
+    if (!cleanId) throw fault('INVALID_TASK', 'taskId is required.');
+    const task = this.store.getTask(cleanId);
+    if (!task) throw fault('TASK_NOT_FOUND', `Task not found: ${cleanId}`, 404);
+    if (this._overwatchSweepRunning) {
+      throw fault('OVERWATCH_BUSY', 'An Overwatch scan is already running.');
+    }
+    this._overwatchSweepRunning = true;
+    const burnEpoch = this._burnEpoch;
+    const ctrl = new AbortController();
+    const onAbort = () => ctrl.abort();
+    if (signal) {
+      if (signal.aborted) ctrl.abort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    this._bgSweepControllers.add(ctrl);
+    try {
+      const { settings } = this.getOverwatch();
+      const { privacy, onOutbound, extraSecrets } = this.outboundOptions();
+      const overseer = settings.useOverseerLlm ? this._resolveOverwatchSweepOverseer(settings) : null;
+      const report = await runTaskOverwatchScan({
+        task,
+        store: this.store,
+        runtime: this,
+        settings,
+        overseer,
+        trigger,
+        privacy,
+        onOutbound,
+        extraSecrets,
+        signal: ctrl.signal,
+      });
+      if (this.closed || ctrl.signal.aborted || this._burnEpoch !== burnEpoch) return { ok: false, closed: true, report };
+      const ephemeral = this.getPrivacy().settings.ephemeralSession === true;
+      if (!ephemeral) {
+        const prev = this.store.getLocalState('overwatchHistory', []);
+        const nextHistory = [report, ...(Array.isArray(prev) ? prev : [])].slice(0, MAX_HISTORY_REPORTS);
+        this.store.setLocalState('overwatchHistory', nextHistory);
+      }
+      const owState = this.getOverwatch();
+      if (ephemeral) {
+        owState.lastReport = report;
+        owState.history = [report, ...(Array.isArray(owState.history) ? owState.history : [])].slice(0, 10);
+      }
+      return { ok: true, report, overwatch: owState };
     } finally {
       this._bgSweepControllers.delete(ctrl);
       if (signal) signal.removeEventListener('abort', onAbort);

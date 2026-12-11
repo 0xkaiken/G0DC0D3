@@ -186,6 +186,17 @@ export async function handleProviderRoutes({
     send(res, 200, { ...result, connectedApiProviders: providerSettings.connectedProfiles(), providers: [...providers.values()].map(({ id, label, kind, available = true, tier = 'standard' }) => ({ id, label, kind, available, tier })) });
     return true;
   }
+  if (req.method === 'DELETE' && url.pathname === '/api/providers/key') {
+    const result = await providerSettings.disconnect(await readBody(req));
+    send(res, 200, {
+      ...result,
+      connectedApiProviders: providerSettings.connectedProfiles(),
+      veniceConnectionId: [...providers.values()].find(provider => provider.baseUrl === veniceEndpoint && provider.available && !provider.closed)?.id || null,
+      openrouterConnectionId: [...providers.values()].find(provider => provider.baseUrl === 'https://openrouter.ai/api/v1' && provider.available && !provider.closed)?.id || null,
+      providers: [...providers.values()].map(({ id, label, kind, available = true, tier = 'standard' }) => ({ id, label, kind, available, tier })),
+    });
+    return true;
+  }
   if (req.method === 'PATCH' && url.pathname === '/api/providers/profile') {
     const result = await providerSettings.setProviderEnabled(await readBody(req));
     send(res, 200, {

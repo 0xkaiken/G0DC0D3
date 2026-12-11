@@ -70,7 +70,7 @@ test('setup discovers signed-in CLIs without enabling or invoking inference; con
   assert.equal(saved.connections['codex-cli'].consent.scope, 'inference');
   assert.equal(saved.connections['codex-cli'].consent.version, 1);
   assert.ok(Number.isFinite(Date.parse(saved.connections['codex-cli'].consent.acceptedAt)));
-  assert.equal((await stat(path.join(f.dataDir,'cli-connections.json'))).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal((await stat(path.join(f.dataDir,'cli-connections.json'))).mode & 0o777, 0o600);
   await request('/api/setup', {version:1,status:'completed'});
   ({app,request} = await f.start());
   assert.equal((await request('/api/state')).setup.status, 'completed');
