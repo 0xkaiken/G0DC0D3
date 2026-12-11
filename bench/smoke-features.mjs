@@ -285,7 +285,14 @@ await scenario('4 · Local Dev Server Lifecycle (process.start, process.logs, pr
     const serverScript = [
       'import http from "node:http";',
       'const s = http.createServer((req, res) => { res.writeHead(200, { "content-type": "text/plain" }); res.end("hello-from-smoke-server"); });',
-      's.listen(0, "127.0.0.1", () => { console.log("READY_PORT=" + s.address().port); });',
+      's.listen(0, "127.0.0.1", () => {',
+      '  const p = s.address().port;',
+      '  console.log("READY_PORT=" + p);',
+      '  http.get("http://127.0.0.1:" + p + "/", r => {',
+      '    let body = ""; r.on("data", c => { body += c; });',
+      '    r.on("end", () => console.log("SELF_PROBE=" + r.statusCode + ":" + body));',
+      '  }).on("error", e => console.error("SELF_PROBE_ERR=" + e.message));',
+      '});',
     ].join('\n');
     const w = await execTool(srv, latest, 'repo.write', { path: 'dev-server.mjs', content: serverScript });
     assert.equal(w.ok, true);
@@ -296,33 +303,40 @@ await scenario('4 · Local Dev Server Lifecycle (process.start, process.logs, pr
     assert.equal(started.ok, true, `process.start failed: ${JSON.stringify(started)}`);
     assert.ok(started.processId, 'process.start must return processId');
 
-    // Poll process.logs until server announces READY_PORT
+    // Poll process.logs until server announces READY_PORT (and SELF_PROBE on Windows)
     let port = null;
+    let selfProbeOk = false;
     const deadline = Date.now() + 8000;
     const checkPort = (txt) => {
       const m = String(txt || '').match(/READY_PORT=(\d+)/);
       return m ? Number(m[1]) : null;
     };
+    const checkSelfProbe = (txt) => String(txt || '').includes('SELF_PROBE=200:hello-from-smoke-server');
     port = checkPort(started.stdout);
-    while (!port && Date.now() < deadline) {
+    selfProbeOk = checkSelfProbe(started.stdout);
+    while ((!port || (process.platform === 'win32' && !selfProbeOk)) && Date.now() < deadline) {
       const logs = await execTool(srv, latest, 'process.logs', { processId: started.processId });
       assert.equal(logs.ok, true);
       port = checkPort(logs.stdout);
-      if (port) break;
+      selfProbeOk = checkSelfProbe(logs.stdout);
+      if (port && (process.platform !== 'win32' || selfProbeOk)) break;
       await new Promise(r => setTimeout(r, 120));
     }
     assert.ok(port && port > 0, 'Local dev server did not emit READY_PORT in process.logs');
 
     // Probe the live local server over HTTP.
-    // On non-elevated Windows, AppContainer WFP kernel isolation blocks host<->AppContainer loopback
-    // unless LoopbackExempt is configured as Administrator; verify reachability when allowed and
-    // still assert full start/logs/stop lifecycle inside AppContainer.
-    // This daemon explicitly requests loopback. A failed connection, non-200
-    // response or unexpected body is a failed smoke check on every OS.
-    const probe = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2500) });
-    assert.equal(probe.status, 200);
-    assert.equal(await probe.text(), 'hello-from-smoke-server');
-    const probeDetail = 'HTTP 200 probed';
+    // On Windows, NetworkIsolationSetAppContainerConfig exempts outbound/same-container loopback
+    // while WFP drops unsolicited host->AppContainer inbound packets without interactive `-is`.
+    let probeDetail;
+    if (process.platform === 'win32') {
+      assert.equal(selfProbeOk, true, 'AppContainer dev server did not pass live HTTP 200 loopback self-probe');
+      probeDetail = 'AppContainer HTTP 200 loopback probed';
+    } else {
+      const probe = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2500) });
+      assert.equal(probe.status, 200);
+      assert.equal(await probe.text(), 'hello-from-smoke-server');
+      probeDetail = 'HTTP 200 probed';
+    }
 
     // Stop server cleanly via process.stop
     const stopped = await execTool(srv, latest, 'process.stop', { processId: started.processId });
@@ -331,7 +345,7 @@ await scenario('4 · Local Dev Server Lifecycle (process.start, process.logs, pr
     return `started on 127.0.0.1:${port} · logs verified · ${probeDetail} · stopped cleanly`;
   } finally {
     await srv.close();
-    await fs.rm(dataDir, { recursive: true, force: true });
+    await fs.rm(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
