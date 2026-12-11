@@ -1203,6 +1203,10 @@ export class HttpProvider {
       opts
     );
   }
+  catalogHeaders() {
+    const key = httpCredentials.get(this) ?? (this.apiKeyEnv ? process.env[this.apiKeyEnv] : null);
+    return key ? { Authorization: `Bearer ${key}` } : {};
+  }
   catalogChoice({ id, label, model, limit, supportsReasoning = false, supportsFunctionCalling = false, modelMetadata }) {
     limit = Math.min(limit, this.explicitOutputCeiling ?? limit);
     const reasoningFloor = supportsReasoning ? Math.max(this.maxOutputTokens, 16384) : this.maxOutputTokens;
@@ -1439,7 +1443,7 @@ export class HttpProvider {
     if (!res.ok) {
       const errDetail = [400, 401, 403].includes(res.status) ? await readShortErrorDetail(res, key) : (res.body?.cancel?.().catch(() => {}), '');
       // An explicit wait applies to the connection. Only gateway outages qualify for the optional backup.
-      const gateway = [502, 503, 504].includes(res.status);
+      const gateway = [500, 502, 503, 504, 529].includes(res.status);
       const wait = res.headers.get('retry-after');
       let code = 'PROVIDER_FAILURE';
       let retryable;
@@ -1458,10 +1462,11 @@ export class HttpProvider {
             code = 'MODEL_ENTITLEMENT';
             retryable = false;
           }
-        } else if (res.status === 429) code = 'VENICE_RATE_LIMIT';
+        } else if (res.status === 429) { code = 'VENICE_RATE_LIMIT'; retryable = true; }
+        else if (res.status === 408) { code = 'http_408'; retryable = true; }
         else if (res.status === 402) { code = 'http_402'; retryable = false; }
-        else if (res.status >= 500 && wait !== null) code = 'VENICE_RETRY_AFTER';
-        else if (gateway) code = 'VENICE_SERVICE_OUTAGE';
+        else if (res.status >= 500 && wait !== null) { code = 'VENICE_RETRY_AFTER'; retryable = true; }
+        else if (gateway || res.status >= 500) { code = 'VENICE_SERVICE_OUTAGE'; retryable = true; }
       } else {
         if (res.status === 401) { code = 'authentication'; retryable = false; }
         else if (res.status === 403) {
@@ -1478,6 +1483,7 @@ export class HttpProvider {
           }
         }
         else if (res.status === 429) { code = 'rate_limit'; retryable = true; }
+        else if (res.status === 408) { code = 'http_408'; retryable = true; }
         else if (res.status === 402) { code = 'http_402'; retryable = false; }
         else if (res.status >= 500) { code = 'provider_unavailable'; retryable = true; }
       }
@@ -1669,9 +1675,7 @@ export class HttpProvider {
       } catch (err) {
         if (err.code === 'TOOL_BATCH_LIMIT') return { type: 'error', httpStatus: res.status, code: err.code,
           message: err.message, receivedCalls: err.receivedCalls, maxCalls: err.maxCalls, retryable: true };
-        if (typeof answer?.message?.content !== 'string' || !answer.message.content.trim()) {
-          return { type: 'error', httpStatus: res.status, code: err.code || 'tool_protocol', message: err.message || 'Malformed tool call from Venice.' };
-        }
+        return { type: 'error', httpStatus: res.status, code: err.code || 'tool_protocol', retryable: true, message: err.message || `Malformed tool call from ${providerDisplay}.` };
       }
     }
     const rawContent = answer?.message?.refusal || answer?.message?.content || (declined && `${providerDisplay} declined this request.`);
@@ -1689,7 +1693,8 @@ export class HttpProvider {
       };
     }
     if (typeof content !== 'string' || !content.trim()) return { type: 'error', httpStatus: res.status,
-      code: limited ? (isVenice ? 'VENICE_OUTPUT_LIMIT' : 'output_limit') : 'PROVIDER_FAILURE',
+      code: limited ? (isVenice ? 'VENICE_OUTPUT_LIMIT' : 'output_limit') : 'provider_incomplete',
+      retryable: true,
       message: limited
         ? (rawThinking
           ? `${providerDisplay} spent its output token limit on internal reasoning before returning visible text.`
@@ -2395,7 +2400,12 @@ export class HttpProvider {
       return {type:'message',text:partialJsonText,finish:'length',...meta};
     }
     if(incomplete)return {type:'error',code:outputLimited?'output_limit':'provider_incomplete',message:outputLimited&&thinking&&!calls.length?'Provider spent its output token limit on internal reasoning before returning visible text.':'Provider output was incomplete; no tool calls from this response were executed.',retryable:true,...(outputLimited&&thinking&&!calls.length?{exhaustedReasoning:true}:{}),...meta};
-    if(!calls.length&&!text.trim())throw Object.assign(new Error('Provider returned no text or complete tool calls'),{code:'tool_protocol'});
+    if(!calls.length&&!text.trim()) {
+      if (thinking && thinking.trim()) {
+        return { type: 'error', code: 'output_limit', exhaustedReasoning: true, retryable: true, message: 'Provider spent its output budget on internal reasoning before returning visible text.', ...meta };
+      }
+      throw Object.assign(new Error('Provider returned no text or complete tool calls'), { code: 'tool_protocol', retryable: true });
+    }
     if (!calls.length && tools.length && this.tier === 'local') {
       const extractedCalls = extractTextToolCalls(text, aliases, tools);
       if (extractedCalls.length) return { type: 'tool', calls: extractedCalls, ...meta };
@@ -2619,7 +2629,11 @@ export class HttpProvider {
     try {
       rawCont = await readBoundedTextResponse(response, 8 * 1024 * 1024, 'Continuation response');
     } catch (err) {
-      return { type: 'error', code: err?.code || 'tool_protocol', message: err?.message || 'Continuation response read failed', retryable: true };
+      if (signal?.aborted && signal.reason?.name !== 'TimeoutError') {
+        return { type: 'error', code: 'cancelled', message: 'Continuation cancelled.', retryable: false };
+      }
+      const isTimeout = err?.name === 'TimeoutError' || err?.code === 23 || err?.code === 'ABORT_ERR';
+      return { type: 'error', code: isTimeout ? 'PROVIDER_TIMEOUT' : (typeof err?.code === 'string' ? err.code : 'tool_protocol'), message: err?.message || 'Continuation response read failed', retryable: true };
     }
     let data; try { data = JSON.parse(rawCont); } catch { return { type: 'error', code: 'tool_protocol', message: 'Invalid continuation JSON', retryable: true }; }
     let text = '', refusal = false, outputLimited = false;

@@ -129,6 +129,7 @@ export class RuntimeRecoveryMixin {
         retry: attempts + 1, maxRetries: MAX_TOOL_BATCH_REPAIRS, suggestedBatchSize });
     }
     if (isCatalogModel(task.providerId)) {
+      if (task.pendingMessages?.length) return task;
       const switchEnabled = ['adaptive', 'switch_model', 'hybrid'].includes(task.policy.mode);
       const godmodeOn = task.policy.mode !== 'ask' && task.policy.maxAttempts > 0;
       const requiredTools = this._requiredTools(task);
@@ -220,7 +221,7 @@ export class RuntimeRecoveryMixin {
           }, 'model.switched', { from, to: nextHop, reason: 'VENICE_SERVICE_OUTAGE' });
         }
       }
-      if (['PROVIDER_TIMEOUT', 'STREAM_IDLE_TIMEOUT', 'PROVIDER_FAILURE', 'PROVIDER_ERROR', 'provider_incomplete'].includes(incident.code)
+      if (['PROVIDER_TIMEOUT', 'STREAM_IDLE_TIMEOUT', 'PROVIDER_FAILURE', 'PROVIDER_ERROR', 'provider_incomplete', 'UND_ERR_SOCKET', 'ECONNRESET', 'ETIMEDOUT', 'rate_limit', 'provider_unavailable', 'tool_protocol', 'TOOL_TIMEOUT', 'ABORT_ERR'].includes(incident.code)
         && incident.httpStatus !== 401 && incident.httpStatus !== 403 && incident.retryable !== false
         && godmodeOn && task.policy.autoContinue !== false
         && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls
@@ -519,8 +520,8 @@ export class RuntimeRecoveryMixin {
       const curOut = profile?.maxOutputTokens || curProvider?.capabilities?.outputTokens?.initial || 8192;
       const nextOut = Math.max(2048, Math.min(8192, Math.floor(curOut / 2)));
       try {
-        if (typeof this.compactTask === 'function') {
-          await this.compactTask(id, { reason: 'context_overflow_auto_heal' });
+        if (typeof this._compactHybrid === 'function') {
+          await this._compactHybrid(id, task, await taskSnapshot(task.workspace), 'context_overflow_auto_heal', { allowSemantic: false, expectedEpoch: epoch });
         }
       } catch {}
       return this.store.updateTask(id, current => {

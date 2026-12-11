@@ -177,9 +177,16 @@ export class CodexProvider {
       };
       const record={child,exited,terminate:kill};this.children.add(record);
       const done=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);error?reject(error):resolve(value);};
-      const abort=()=>{kill();done(Object.assign(new Error('Codex bridge cancelled'),{code:'cancelled'}));};
+      const abort=()=>{
+        kill();
+        const isTimeout = signal?.reason?.name === 'TimeoutError' || signal?.reason?.code === 'PROVIDER_TIMEOUT' || signal?.reason?.code === 'ETIMEDOUT';
+        done(isTimeout
+          ? Object.assign(new Error('Codex bridge timed out'), { code: 'PROVIDER_TIMEOUT', retryable: true })
+          : Object.assign(new Error('Codex bridge cancelled'), { code: 'cancelled' }));
+      };
       const cliTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
-      const timer=setTimeout(()=>{kill();done(Object.assign(new Error('Codex bridge timed out'),{code:'ETIMEDOUT'}));},cliTimeoutMs);
+      const timer=setTimeout(()=>{kill();done(Object.assign(new Error('Codex bridge timed out'),{code:'ETIMEDOUT',retryable:true}));},cliTimeoutMs);
+      timer.unref?.();
       signal?.addEventListener('abort',abort,{once:true});
       child.on('error',e=>{
         closed=true;clearTimeout(killTimer);this.children.delete(record);resolveExit();
@@ -362,6 +369,9 @@ export class ClaudeCodeProvider extends CodexProvider {
         if (/rate\s*limit|too many requests|429|overloaded|529|capacity|try again later/i.test(resHint)) {
           throw Object.assign(new Error('Claude Code hit a temporary rate limit or capacity spike; retrying.'), { code: 'rate_limit', retryable: true });
         }
+        if (/50[0234]|internal server error|bad gateway|service unavailable|econnreset|etimedout|und_err_|socket hang up|fetch failed|timed out/i.test(resHint)) {
+          throw Object.assign(new Error('Claude Code hit a transient server or network error; retrying.'), { code: 'PROVIDER_ERROR', retryable: true });
+        }
         throw Object.assign(new Error('Claude Code could not complete the planner request. Check CLI sign-in, model access and usage limits.'),{code:'provider_configuration',retryable:false});
       }
       const value=result.structured_output;
@@ -516,11 +526,18 @@ function runSubprocessPlanner(owner, { args, cwd, signal, turnTimeoutMs, timeout
     const record = { child, exited, terminate: kill };
     owner.children.add(record);
     const done = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', abort); error ? reject(error) : resolve(value); };
-    const abort = () => { kill(); done(Object.assign(new Error(`${label} bridge cancelled`), { code: 'cancelled' })); };
+    const abort = () => {
+      kill();
+      const isTimeout = signal?.reason?.name === 'TimeoutError' || signal?.reason?.code === 'PROVIDER_TIMEOUT' || signal?.reason?.code === 'ETIMEDOUT';
+      done(isTimeout
+        ? Object.assign(new Error(`${label} bridge timed out`), { code: 'PROVIDER_TIMEOUT', retryable: true })
+        : Object.assign(new Error(`${label} bridge cancelled`), { code: 'cancelled' }));
+    };
     const cliTimeoutMs = Number.isFinite(timeoutOverrideMs) && timeoutOverrideMs > 0
       ? timeoutOverrideMs
       : (Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(owner.timeoutMs, turnTimeoutMs) : owner.timeoutMs);
-    const timer = setTimeout(() => { kill(); done(Object.assign(new Error(`${label} bridge timed out`), { code: 'ETIMEDOUT' })); }, cliTimeoutMs);
+    const timer = setTimeout(() => { kill(); done(Object.assign(new Error(`${label} bridge timed out`), { code: 'ETIMEDOUT', retryable: true })); }, cliTimeoutMs);
+    timer.unref?.();
     signal?.addEventListener('abort', abort, { once: true });
     child.on('error', () => {
       closed = true; clearTimeout(killTimer); owner.children.delete(record); resolveExit();
@@ -551,8 +568,10 @@ function runSubprocessPlanner(owner, { args, cwd, signal, turnTimeoutMs, timeout
         const resetMatch = errSnippet.match(/resets?\s+in\s+[0-9]+[mh](?:[0-9]+[ms])?/i);
         const resetHint = resetMatch ? ` (${resetMatch[0]})` : '';
         done(Object.assign(new Error(`${label} CLI quota reached${resetHint}. Switch models or wait before retrying.`), { code: 'quota_exhausted', retryable: true, quotaExhausted: true, retryAfterMs: 300000 }));
-      } else if (/429|rate[\s_-]?limit|quota|too many requests|resource_exhausted|overloaded|temporarily unavailable/i.test(lowerErr)) {
+      } else if (/429|rate[\s_-]?limit|quota|too many requests|resource_exhausted|overloaded|529|temporarily unavailable/i.test(lowerErr)) {
         done(Object.assign(new Error(`${label} CLI is temporarily rate-limited or overloaded.`), { code: 'rate_limit', retryable: true, retryAfterMs: 2500 }));
+      } else if (/50[0234]|internal server error|bad gateway|service unavailable|econnreset|econnrefused|etimedout|und_err_|socket hang up|fetch failed|network error/i.test(lowerErr)) {
+        done(Object.assign(new Error(`${label} CLI hit a transient server or network error.`), { code: 'PROVIDER_ERROR', retryable: true, retryAfterMs: 2000 }));
       } else if (/not logged in|unauthenticated|sign[\s-]?in|login required|expired token|invalid credentials/i.test(lowerErr)) {
         const hint = label === 'Antigravity' ? ' Run `agy login` to re-authenticate.' : '';
         done(Object.assign(new Error(`${label} CLI authentication required.${hint}`), { code: 'provider_configuration', retryable: false }));
@@ -1767,6 +1786,16 @@ export class AcpHarnessProvider {
       entry.followupsCount = followups.length;
       entry.followupsHash = followupsPrefixHash(followups.length);
 
+      if (!String(res.text || '').trim() && !(Array.isArray(res.toolCalls) && res.toolCalls.length > 0)) {
+        return {
+          type: 'error',
+          code: 'provider_incomplete',
+          retryable: true,
+          message: 'ACP harness returned an empty response.',
+          usage: res.usage,
+          model: entry.effectiveModel ?? null,
+        };
+      }
       const refused = detectRefusal({ type: 'message', text: res.text });
       if (refused) {
         await this.acpPool.drop(effectiveKey).catch(() => {});

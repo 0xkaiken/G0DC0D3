@@ -50,12 +50,15 @@ function mergeTokenUsage(baseUsage, nextUsage) {
 
 /** Normalize thrown provider exceptions and returned { type: 'error' } payloads identically so diagnostics/usage/attempt history are never dropped. */
 export function normalizeProviderErrorIncident(err, { durationMs, retryAt, kind } = {}) {
-  const code = err?.name === 'TimeoutError' ? 'PROVIDER_TIMEOUT' : (err?.code || 'PROVIDER_ERROR');
+  const causeCode = typeof err?.cause?.code === 'string' ? err.cause.code : '';
+  const rawCode = typeof err?.code === 'string' && err.code ? err.code : '';
+  const isTimeout = err?.name === 'TimeoutError' || err?.cause?.name === 'TimeoutError' || err?.code === 23;
+  const code = isTimeout ? 'PROVIDER_TIMEOUT' : (rawCode || causeCode || 'PROVIDER_ERROR');
   return {
     code,
     message: err?.message || 'Provider error.',
     ...(kind ? { kind } : {}),
-    retryable: err?.retryable,
+    retryable: isTimeout ? true : err?.retryable,
     ...(Number.isFinite(err?.retryAfterMs) ? { retryAfterMs: err.retryAfterMs } : {}),
     ...(Number.isInteger(err?.httpStatus) ? { httpStatus: err.httpStatus } : {}),
     ...(err?.originalError ? { originalError: err.originalError } : {}),
@@ -708,6 +711,20 @@ export class RuntimeTurnsMixin {
             observedHashes.set(result.to, result.sha256);
           } else if (typeof result.path === 'string' && typeof result.sha256 === 'string') observedHashes.set(result.path, result.sha256);
         };
+        const HARD_TOOL_STOP_CODES = new Set([
+          'STALE_RUN', 'OUTCOME_UNKNOWN', 'EXECUTION_OUTCOME_UNKNOWN',
+          'OVERWATCH_CRITICAL_BLOCK', 'WORKSPACE_CHANGED', 'WORKSPACE_IDENTITY_CHANGED',
+          'EXTRA_DIR_UNAVAILABLE', 'EXTRA_DIR_REVOKED', 'OPERATION_ID_COLLISION',
+          'EVALUATION_CANCELLED', 'EXECUTION_CANCELLED', 'TASK_CANCELLED', 'APPROVAL_REQUIRED',
+          'PATH_DENIED', 'SYMLINK_DENIED', 'CROSS_ROOT_MOVE_DENIED', 'WORKSPACE_READ_ONLY',
+          'EXECUTION_DENIED', 'PRIVACY_LOCAL_ONLY',
+        ]);
+        const closeRemainingBatchCalls = (fromIdx, code, reason) => {
+          for (const trailing of response.calls.slice(fromIdx)) {
+            this._recordInterceptedToolError(id, trailing, epoch, code, reason);
+          }
+        };
+        let doomLoopSoftRecover = false;
         for (let idx = 0; idx < response.calls.length;) {
           if (!this._current(id, epoch, controller.signal)) break;
           if (this.getTask(id).pendingMessages?.length) {
@@ -728,6 +745,7 @@ export class RuntimeTurnsMixin {
           if (canBatch) {
             const batch = response.calls.slice(idx, runEnd);
             const simRecent = Array.isArray(liveTask.recentToolCalls) ? [...liveTask.recentToolCalls] : [];
+            const seenBatchSigs = new Set();
             for (const c of batch) {
               if (evaluatePermission(effectiveRules, c.name, c.args).action !== 'allow') { canBatch = false; break; }
               if (!liveTask.fixtureId && !liveTask.crewMember) {
@@ -738,7 +756,17 @@ export class RuntimeTurnsMixin {
                 }
               }
               const sig = sha256(stableJson([c.name, c.args || {}]));
-              if (simRecent.length >= 2 && simRecent[simRecent.length - 1]?.sig === sig && simRecent[simRecent.length - 2]?.sig === sig) {
+              // Same-batch duplicates are deduplicated by broker._executeReadBatch, so only simulate unique sigs once
+              if (seenBatchSigs.has(sig)) continue;
+              seenBatchSigs.add(sig);
+              const isPoll = c.name === 'process.poll' || c.name === 'process.list' || c.name === 'task.history' || c.name === 'task.todo';
+              const threshold = isPoll ? 8 : 5;
+              let consecutive = 0;
+              for (let k = simRecent.length - 1; k >= 0; k--) {
+                if (simRecent[k]?.sig === sig) consecutive += 1;
+                else break;
+              }
+              if (consecutive >= threshold - 1) {
                 canBatch = false; break;
               }
               simRecent.push({ tool: c.name, sig });
@@ -751,40 +779,48 @@ export class RuntimeTurnsMixin {
               const results = await this.broker.executeReadBatch(id, batch, { epoch, signal: controller.signal, outbound: this.outboundOptions() });
               let batchFatal = null;
               let owBatchPause = null;
+              const recordedBatchSigs = new Set();
               for (let j = 0; j < batch.length; j++) {
                 const call = batch[j], result = results[j];
                 this._emitStream(id, { type: 'tool.completed', name: call.name, callId: call.id, ok: result?.ok ?? false, path: result?.path });
-                this._recordToolCallSig(id, call, sha256(stableJson([call.name, call.args || {}])), false);
+                const sig = sha256(stableJson([call.name, call.args || {}]));
+                if (!recordedBatchSigs.has(sig)) {
+                  recordedBatchSigs.add(sig);
+                  this._recordToolCallSig(id, call, sig, false);
+                }
                 if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.act', 'browser.eval'].includes(call.name)) {
                   const owBatch = this._checkActiveOverwatch(liveTask, call.name, call.args, result, result?.ok !== false);
                   if (owBatch.pauseTask && !owBatchPause) owBatchPause = owBatch.criticalFinding;
                 }
+                trackResult(call, result);
                 if (result?.ok === false) {
                   const errCode = result.error?.code || 'TOOL_ERROR';
-                  if (response.calls.length > 1 && RECOVERABLE_BATCH_ERRORS.has(errCode)) {
-                    if (!failure) failure = result.error;
-                  } else {
+                  if (!failure) failure = result.error;
+                  if (HARD_TOOL_STOP_CODES.has(errCode)) {
                     failure = result.error;
                     softBatchErrorsOnly = false;
                     batchFatal = result.error;
                   }
-                } else {
-                  trackResult(call, result);
                 }
               }
               if (owBatchPause) {
+                closeRemainingBatchCalls(runEnd, 'SKIPPED_AFTER_ABORT', 'Skipped trailing call because Overwatch Active Monitor paused the task.');
                 this._abortTaskSidecars(id);
                 this._abortTaskSubagents(id);
                 return this._status(id, epoch, 'paused', { code: 'OVERWATCH_CRITICAL_BLOCK', message: `Overwatch Active Monitor paused task: ${owBatchPause.title}` });
               }
-              if (batchFatal) break;
+              if (batchFatal) {
+                closeRemainingBatchCalls(runEnd, 'SKIPPED_AFTER_ABORT', 'Skipped trailing call after fatal batch error.');
+                break;
+              }
             } catch (cause) {
               if (!this._current(id, epoch, controller.signal)) break;
-              failure = { code: cause.code || 'TOOL_ERROR', message: cause.message };
+              failure = { code: typeof cause?.code === 'string' ? cause.code : 'TOOL_ERROR', message: cause?.message || 'Read batch failed.' };
               softBatchErrorsOnly = false;
               if (this.getOperations(id).some(operation => operation.status === 'outcome_unknown')) {
                 return this._status(id, epoch, 'blocked', { code: 'OUTCOME_UNKNOWN', message: cause.message });
               }
+              closeRemainingBatchCalls(runEnd, 'SKIPPED_AFTER_ABORT', 'Skipped trailing call after read batch failure.');
               break;
             }
             idx = runEnd;
@@ -994,17 +1030,13 @@ export class RuntimeTurnsMixin {
               }
             }
           }
-          const closeTrailingBatchCalls = (code, reason) => {
-            for (const trailing of response.calls.slice(idx)) {
-              this._recordInterceptedToolError(id, trailing, epoch, code, reason);
-            }
-          };
+          const closeTrailingBatchCalls = (code, reason) => closeRemainingBatchCalls(idx, code, reason);
           if (effectiveAction === 'deny') {
             const denyMessage = effectiveReason || `Tool ${call.name} is denied by permission rule.`;
             this.store.appendEvent(id, 'permission.denied', { callId: call.id, tool: call.name, target: perm.target, rule: perm.rule, reason: denyMessage });
             this._emitStream(id, { type: 'permission.denied', callId: call.id, tool: call.name, target: perm.target, reason: denyMessage });
             this._recordInterceptedToolError(id, call, epoch, 'PERMISSION_DENIED', denyMessage);
-            closeTrailingBatchCalls('SKIPPED_AFTER_ABORT', `Skipped ${call.name} follow-up call because an earlier call in this batch was denied.`);
+            closeTrailingBatchCalls('SKIPPED_AFTER_ABORT', 'Skipped trailing call because an earlier call in this batch was denied.');
             this._recordToolCallSig(id, call, sha256(stableJson([call.name, call.args || {}])), false);
             deniedInTurn = true;
             break;
@@ -1080,7 +1112,15 @@ export class RuntimeTurnsMixin {
             this._emitStream(id, { type: 'runtime.doom_loop', callId: call.id, tool: call.name });
             this._recordInterceptedToolError(id, call, epoch, 'DOOM_LOOP_DETECTED', doomMsg);
             closeTrailingBatchCalls('SKIPPED_AFTER_ABORT', 'Skipped trailing call because an earlier call in this batch triggered the doom-loop guard.');
-            this.store.updateTask(id, current => { current.recentToolCalls = []; return current; });
+            let warnings = 0;
+            this.store.updateTask(id, current => {
+              current.recentToolCalls = [];
+              current.routing = { ...(current.routing || {}), doomLoopWarnings: Number(current.routing?.doomLoopWarnings || 0) + 1 };
+              warnings = current.routing.doomLoopWarnings;
+              return current;
+            });
+            // Give the model 1 soft turn to read the warning and pivot before escalating to _recover
+            doomLoopSoftRecover = warnings <= 1;
             failure = { code: 'DOOM_LOOP_DETECTED', message: doomMsg };
             break;
           }
@@ -1091,7 +1131,6 @@ export class RuntimeTurnsMixin {
             if (isMutatingFileTool && targetPath && failedPaths.has(targetPath)) {
               const staleMsg = `Skipped ${call.name} on ${targetPath} because an earlier edit on the same file failed in this batch.`;
               this._recordInterceptedToolError(id, call, epoch, 'PREIMAGE_MISMATCH', staleMsg);
-              this._recordToolCallSig(id, call, doom.sig, false);
               if (!failure) failure = { code: 'PREIMAGE_MISMATCH', message: staleMsg };
               continue;
             }
@@ -1243,19 +1282,16 @@ export class RuntimeTurnsMixin {
           }
         }
         if (!this._current(id, epoch, controller.signal)) break;
-        if (writes) this.store.updateTask(id, current => { current.verification = null; return current; }, 'workspace.changed');
-        const softToolRecovery = Boolean(failure) && ([
-          'BROWSER_EVAL_ERROR', 'BROWSER_ELEMENT_NOT_FOUND', 'BROWSER_ELEMENT_DISABLED',
-          'BROWSER_NAV_FAILED', 'BROWSER_TIMEOUT', 'BROWSER_NOT_OPEN', 'BROWSER_TARGET_REQUIRED',
-          'BROWSER_URL_DENIED', 'BROWSER_UNAVAILABLE',
-          'INVALID_RENDER_SOURCE', 'RENDER_EMPTY',
-          'WEB_FETCH_ERROR', 'WEB_SEARCH_ERROR',
-          'SEARCH_FAILED', 'SEARCH_RATE_LIMITED', 'SEARCH_CHALLENGE', 'SEARCH_UNRECOGNIZED_RESPONSE', 'SEARCH_RESPONSE_TRUNCATED',
-          'PATCH_NOT_FOUND', 'PATCH_AMBIGUOUS', 'PATCH_TARGET_INVALID', 'PATCH_OVERLAP',
-          'PREIMAGE_MISMATCH', 'ENOENT', 'INVALID_TOOL',
-          'PROCESS_NOT_FOUND', 'DAEMON_LIMIT', 'ISOLATION_UNAVAILABLE',
-          'MCP_NOT_FOUND', 'MCP_TOOL_ERROR', 'MCP_TIMEOUT', 'MCP_INVALID_COMMAND', 'MCP_SPAWN_ERROR', 'MCP_EXITED', 'MCP_WRITE_ERROR'
-        ].includes(failure.code) || (writes && softBatchErrorsOnly && RECOVERABLE_BATCH_ERRORS.has(failure.code)));
+        if (writes) this.store.updateTask(id, current => {
+          current.verification = null;
+          if (current.routing?.doomLoopWarnings) current.routing = { ...current.routing, doomLoopWarnings: 0 };
+          return current;
+        }, 'workspace.changed');
+        const isHardToolStop = Boolean(failure) && (
+          HARD_TOOL_STOP_CODES.has(failure.code)
+          || (failure.code === 'DOOM_LOOP_DETECTED' && !doomLoopSoftRecover)
+        );
+        const softToolRecovery = Boolean(failure) && !isHardToolStop;
         if (failure && !softToolRecovery) {
           await this._recover(id, epoch, { ...failure, fromTool: true });
         }

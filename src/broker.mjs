@@ -196,7 +196,13 @@ async function globWorkspace(workspace, matcher, { limit = 200, maxFileBytes = M
     if (truncated) return;
     const directory = path.join(root, relative);
     if (!pathsEqual(await fs.realpath(directory), directory)) throw error('SNAPSHOT_CHANGED', 'A workspace directory was redirected.');
-    const entries = (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name, 'en'));
+    let rawEntries;
+    try { rawEntries = await fs.readdir(directory, { withFileTypes: true }); }
+    catch (err) {
+      if (['EACCES', 'EPERM', 'ENOENT'].includes(err?.code)) return;
+      throw err;
+    }
+    const entries = rawEntries.sort((a, b) => a.name.localeCompare(b.name, 'en'));
     for (const entry of entries) {
       if (truncated) break;
       const lowerName = entry.name.toLowerCase();
@@ -435,7 +441,13 @@ export async function snapshotWorkspace(workspace, limits = {}) {
   const visit = async relative => {
     const directory = path.join(root, relative);
     if (!pathsEqual(await fs.realpath(directory), directory)) throw error('SNAPSHOT_CHANGED', 'A snapshot directory was redirected.');
-    const entries = (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name, 'en'));
+    let rawSnapEntries;
+    try { rawSnapEntries = await fs.readdir(directory, { withFileTypes: true }); }
+    catch (err) {
+      if (!strictSymlinks && ['EACCES', 'EPERM', 'ENOENT'].includes(err?.code)) return;
+      throw err;
+    }
+    const entries = rawSnapEntries.sort((a, b) => a.name.localeCompare(b.name, 'en'));
     if (!pathsEqual(await fs.realpath(directory), directory)) throw error('SNAPSHOT_CHANGED', 'A snapshot directory changed during enumeration.');
     for (const entry of entries) {
       const lowerName = entry.name.toLowerCase();
@@ -1017,16 +1029,28 @@ export class Broker {
       entry.operation = { id: entry.id, taskId, callId: entry.call.id, name: entry.call.name, args: entry.call.args, argsHash: entry.argsHash, epoch, status: 'prepared', createdAt: new Date().toISOString() };
       this.store.putOperation(entry.operation, 'tool.started');
     }
+    // Deduplicate identical read-only calls within the same batch by (name, argsHash)
+    // so parallel duplicate hallucinations (e.g. 6x identical web.fetch) only run once.
+    const uniquePromises = new Map();
     const outcomes = await Promise.all(freshEntries.map(async entry => {
-      try {
-        if (this.faultInjector) await this.faultInjector('after_prepare', { taskId, operation: entry.operation });
-        this.assertCurrent(taskId, epoch, signal);
-        const result = await this._runReadOnly(task, taskId, entry.call, { signal, outbound });
-        validateTool(entry.call.name, result, { result: true });
-        return { entry, ok: true, result };
-      } catch (cause) {
-        return { entry, ok: false, cause };
+      const sig = `${entry.call.name}:${entry.argsHash}`;
+      let shared = uniquePromises.get(sig);
+      if (!shared) {
+        shared = (async () => {
+          try {
+            if (this.faultInjector) await this.faultInjector('after_prepare', { taskId, operation: entry.operation });
+            this.assertCurrent(taskId, epoch, signal);
+            const result = await this._runReadOnly(task, taskId, entry.call, { signal, outbound });
+            validateTool(entry.call.name, result, { result: true });
+            return { ok: true, result };
+          } catch (cause) {
+            return { ok: false, cause };
+          }
+        })();
+        uniquePromises.set(sig, shared);
       }
+      const res = await shared;
+      return { entry, ...res };
     }));
     const fatalCause = outcomes.find(o => !o.ok && (o.cause?.code === 'STALE_RUN' || o.cause?.simulateCrash))?.cause || null;
     if (fatalCause) {
@@ -1053,8 +1077,20 @@ export class Broker {
       } else {
         const cause = outcome.cause;
         const boundaryCategory = classifyBoundaryError(cause);
+        const isToolTimeout = !signal?.aborted && (
+          cause?.name === 'TimeoutError'
+          || cause?.cause?.name === 'TimeoutError'
+          || cause?.code === 'ABORT_ERR'
+          || cause?.name === 'AbortError'
+        );
+        const errCode = isToolTimeout
+          ? 'TOOL_TIMEOUT'
+          : (typeof cause?.code === 'string' && cause.code ? cause.code : 'TOOL_ERROR');
+        const errMsg = isToolTimeout
+          ? `${entry.operation.name} timed out before completing.`
+          : String(cause?.message || 'Tool execution failed.');
         entry.operation.status = 'failed';
-        entry.operation.result = { ok: false, error: { code: cause.code || 'TOOL_ERROR', message: cause.message, ...(boundaryCategory ? { boundaryCategory } : {}) } };
+        entry.operation.result = { ok: false, error: { code: errCode, message: errMsg, ...(boundaryCategory ? { boundaryCategory } : {}) } };
         entry.operation.finishedAt = new Date().toISOString();
         this.store.putOperation(entry.operation, 'tool.completed', { operationId: entry.id, name: entry.operation.name, status: entry.operation.status, result: entry.operation.result });
         entry.result = entry.operation.result;
@@ -1581,11 +1617,23 @@ export class Broker {
       this.store.putOperation(operation, 'tool.completed', { operationId: id, name: operation.name, result });
       return result;
     } catch (cause) {
-      const preDispatchFailure = ['EXECUTION_DENIED', 'ISOLATION_UNAVAILABLE', 'INVALID_EXECUTION', 'INVALID_TOOL', 'PATH_DENIED', 'ENOENT', 'ENOTDIR', 'SYMLINK_DENIED', 'GH_BINARY_UNAVAILABLE', 'WORKSPACE_CHANGED', 'WORKSPACE_READ_ONLY', 'WORKSPACE_IDENTITY_CHANGED', 'EXTRA_DIR_REVOKED', 'EXTRA_DIR_UNAVAILABLE', 'PROTECTED_DIRECTORY', 'CROSS_ROOT_MOVE_DENIED', 'EXECUTION_CANCELLED', 'MCP_NOT_FOUND', 'MCP_INVALID_COMMAND', 'LOCAL_ONLY_BLOCKED', 'MCP_SPAWN_ERROR', 'MCP_INIT_ERROR', 'MCP_WRITE_ERROR', 'MCP_TOOL_ERROR'].includes(cause.code);
+      const preDispatchFailure = ['EXECUTION_DENIED', 'ISOLATION_UNAVAILABLE', 'INVALID_EXECUTION', 'INVALID_TOOL', 'PATH_DENIED', 'ENOENT', 'ENOTDIR', 'SYMLINK_DENIED', 'GH_BINARY_UNAVAILABLE', 'GH_ARGUMENTS_UNSUPPORTED', 'WORKSPACE_CHANGED', 'WORKSPACE_READ_ONLY', 'WORKSPACE_IDENTITY_CHANGED', 'EXTRA_DIR_REVOKED', 'EXTRA_DIR_UNAVAILABLE', 'PROTECTED_DIRECTORY', 'CROSS_ROOT_MOVE_DENIED', 'EXECUTION_CANCELLED', 'MCP_NOT_FOUND', 'MCP_INVALID_COMMAND', 'LOCAL_ONLY_BLOCKED', 'MCP_SPAWN_ERROR', 'MCP_INIT_ERROR', 'MCP_WRITE_ERROR', 'MCP_TOOL_ERROR', 'MCP_SANDBOX_ERROR', 'MCP_CANCELLED'].includes(cause.code);
       const uncertain = operation.effectObserved || operation.status === 'dispatching' && !preDispatchFailure && !cause.noEffect || (call.name === 'process.run' || operation.customCommands) && operation.status === 'effect_recorded';
       const boundaryCategory = classifyBoundaryError(cause);
+      const isToolTimeout = !signal?.aborted && (
+        cause?.name === 'TimeoutError'
+        || cause?.cause?.name === 'TimeoutError'
+        || cause?.code === 'ABORT_ERR'
+        || cause?.name === 'AbortError'
+      );
+      const errCode = isToolTimeout
+        ? 'TOOL_TIMEOUT'
+        : (typeof cause?.code === 'string' && cause.code ? cause.code : 'TOOL_ERROR');
+      const errMsg = isToolTimeout
+        ? `${operation.name} timed out before completing.`
+        : String(cause?.message || 'Tool execution failed.');
       operation.status = uncertain ? 'outcome_unknown' : 'failed';
-      operation.result = { ok: false, error: { code: cause.code || 'TOOL_ERROR', message: cause.message, ...(cause.actionDispatched === true ? { actionDispatched: true } : {}), ...(boundaryCategory ? { boundaryCategory } : {}) } };
+      operation.result = { ok: false, error: { code: errCode, message: errMsg, ...(cause.actionDispatched === true ? { actionDispatched: true } : {}), ...(boundaryCategory ? { boundaryCategory } : {}) } };
       operation.finishedAt = new Date().toISOString();
       this.store.putOperation(operation, 'tool.completed', { operationId: id, name: operation.name, status: operation.status, result: operation.result });
       if (cause.code === 'STALE_RUN' || uncertain || cause.simulateCrash) throw cause;
