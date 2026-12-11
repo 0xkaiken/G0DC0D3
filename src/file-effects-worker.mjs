@@ -44,7 +44,20 @@ try {
   }
   const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   if (!['write', 'delete', 'move'].includes(input.op)) fail('INVALID_TOOL', 'Unsupported file effect.');
-  const root = await fs.realpath(input.root);
+  let root;
+  try {
+    root = await fs.realpath(input.root);
+  } catch (err) {
+    // Inside Windows AppContainer, the sandbox grants access to the leaf workspace root
+    // without traverse permissions on parent directories (e.g. C:\Users\...\Temp), causing
+    // fs.realpath() to throw EPERM even though applyFileEffect already verified realpath
+    // outside the sandbox and CreateProcessW launched us with cwd === canonical root.
+    if (process.platform === 'win32' && (err?.code === 'EPERM' || err?.code === 'EACCES')) {
+      root = path.resolve(input.root);
+    } else {
+      throw err;
+    }
+  }
   const samePath = (a, b) => process.platform === 'win32'
     ? String(a || '').toLowerCase() === String(b || '').toLowerCase()
     : a === b;

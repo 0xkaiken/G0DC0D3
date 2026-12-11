@@ -120,7 +120,10 @@ test('Conclave Roster API CRUD, live stats preview, custom agent.spawn hydration
       expression: `document.querySelectorAll('dialog[open]').forEach(d => d.close()); true;`
     });
     await pool.act('roster-ui', { action: 'wait', selector: '#conclave-toggle-btn', waitMs: 1500 }, { privacy: { localOnly: false } });
-
+    // Re-dismiss any setup/welcome dialog that opened asynchronously during boot
+    await pool.evaluate('roster-ui', {
+      expression: `document.querySelectorAll('dialog[open]').forEach(d => d.close()); true;`
+    });
     await pool.act('roster-ui', { action: 'click', selector: '#conclave-toggle-btn', waitMs: 300 }, { privacy: { localOnly: false } });
     await pool.act('roster-ui', { action: 'click', selector: '[data-conclave-lens="roster"]', waitMs: 450 }, { privacy: { localOnly: false } });
     const rosterDeadline = Date.now() + 6000;
