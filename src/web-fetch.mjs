@@ -8,8 +8,9 @@ import { APP_VERSION } from './version.mjs';
 import { decodeMappedIpv4, isPrivateIp } from './network-addresses.mjs';
 export { decodeMappedIpv4, isPrivateIp } from './network-addresses.mjs';
 
-const MAX_REDIRECTS = 3;
+const MAX_REDIRECTS = 6;
 const MAX_RESPONSE_BYTES = 512 * 1024;
+const MAX_DECOMPRESSED_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_CHARS = 12000;
 const HARD_MAX_CHARS = 24000;
 
@@ -165,12 +166,83 @@ export function htmlToReadableText(html) {
   return { title, text };
 }
 
+function decompressResponseBuffer(buf, contentEncoding = '') {
+  if (!Buffer.isBuffer(buf) || !buf.length) return buf;
+  const enc = String(contentEncoding || '').toLowerCase().trim();
+  const hasGzipMagic = buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+  const mode = enc.includes('br') ? 'br'
+    : (enc.includes('gzip') || enc.includes('x-gzip') || hasGzipMagic) ? 'gzip'
+    : enc.includes('deflate') ? 'deflate'
+    : '';
+  if (!mode) return buf;
+  const opts = { maxOutputLength: MAX_DECOMPRESSED_BYTES };
+  try {
+    if (mode === 'br') return zlib.brotliDecompressSync(buf, { ...opts, finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH });
+    if (mode === 'gzip') return zlib.gunzipSync(buf, { ...opts, finishFlush: zlib.constants.Z_SYNC_FLUSH });
+    if (mode === 'deflate') {
+      try { return zlib.inflateSync(buf, { ...opts, finishFlush: zlib.constants.Z_SYNC_FLUSH }); }
+      catch { return zlib.inflateRawSync(buf, { ...opts, finishFlush: zlib.constants.Z_SYNC_FLUSH }); }
+    }
+  } catch (err) {
+    // If truncated stream still produced partial decompressed output in err.buffer, return it; otherwise fail cleanly
+    if (Buffer.isBuffer(err?.buffer) && err.buffer.length > 0) return err.buffer;
+    if (hasGzipMagic || mode) {
+      throw fault('WEB_FETCH_ERROR', `Failed to decompress ${mode} response body (${err?.code || err?.message || 'corrupt stream'}).`);
+    }
+  }
+  return buf;
+}
+
+function isBinaryContentType(contentType = '') {
+  const base = String(contentType || '').split(';')[0].trim().toLowerCase();
+  if (!base) return false;
+  if (/^(?:image|audio|video|font)\//.test(base)) return true;
+  return [
+    'application/octet-stream', 'application/zip', 'application/gzip', 'application/x-gzip',
+    'application/x-tar', 'application/x-7z-compressed', 'application/x-rar-compressed',
+    'application/wasm', 'application/pdf', 'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ].includes(base);
+}
+
+function wrapWebTransportError(err, { signal, timeout, code, targetLabel }) {
+  if (err?.code && typeof err.code === 'string' && [
+    'PRIVACY_LOCAL_ONLY', 'INVALID_URL', 'SSRF_BLOCKED', 'DNS_FAILED', 'TOO_MANY_REDIRECTS',
+    'SCOPE_EXCLUDED', 'SCOPE_OUT_OF_BOUNDS', 'SCOPE_DENIED', 'WEB_FETCH_ERROR',
+    'SEARCH_FAILED', 'SEARCH_RATE_LIMITED', 'SEARCH_CHALLENGE', 'SEARCH_RESPONSE_TRUNCATED', 'SEARCH_UNRECOGNIZED_RESPONSE',
+  ].includes(err.code)) {
+    return err;
+  }
+  if (signal?.aborted) {
+    return fault('EXECUTION_CANCELLED', `${targetLabel} cancelled.`);
+  }
+  const isTimeout = Boolean(
+    timeout?.aborted
+    || err?.name === 'TimeoutError'
+    || err?.cause?.name === 'TimeoutError'
+    || err?.code === 'ABORT_ERR'
+    || err?.name === 'AbortError'
+    || err?.code === 'ETIMEDOUT'
+    || err?.cause?.code === 'ETIMEDOUT'
+  );
+  if (isTimeout) {
+    return fault(code, `${targetLabel} timed out after 15s.`);
+  }
+  const causeCode = typeof err?.cause?.code === 'string' ? err.cause.code : (typeof err?.code === 'string' ? err.code : '');
+  const detail = causeCode ? `${err?.message || 'network error'} (${causeCode})` : (err?.message || 'network error');
+  return fault(code, `${targetLabel} failed: ${detail}`);
+}
+
 function pinnedHttpGet(targetUrl, { headers, signal, maxBytes = MAX_RESPONSE_BYTES }) {
   const pinnedList = targetUrl._validatedAddresses || (targetUrl._validatedAddress ? [targetUrl._validatedAddress] : null);
   const pinned = pinnedList?.[0] || null;
   const bareHost = targetUrl.hostname.replace(/^\[|\]$/g, '');
   const isIpHost = net.isIP(bareHost) !== 0;
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishResolve = (val) => { if (!settled) { settled = true; resolve(val); } };
+    const finishReject = (err) => { if (!settled) { settled = true; reject(err); } };
     const mod = targetUrl.protocol === 'https:' ? https : http;
     const req = mod.request({
       protocol: targetUrl.protocol,
@@ -197,32 +269,33 @@ function pinnedHttpGet(targetUrl, { headers, signal, maxBytes = MAX_RESPONSE_BYT
       }
       if ([301, 302, 303, 307, 308].includes(status)) {
         res.destroy();
-        resolve({ status, headers: respHeaders, buffer: Buffer.alloc(0), exceeded: false });
+        finishResolve({ status, headers: respHeaders, buffer: Buffer.alloc(0), exceeded: false });
         return;
       }
       const chunks = [];
       let total = 0;
       let exceeded = false;
       res.on('data', chunk => {
+        if (settled) return;
         const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         if (total + b.length > maxBytes) {
           const keep = maxBytes - total;
           if (keep > 0) chunks.push(b.subarray(0, keep));
           exceeded = true;
           res.destroy();
-          resolve({ status, headers: respHeaders, buffer: Buffer.concat(chunks), exceeded: true });
+          finishResolve({ status, headers: respHeaders, buffer: Buffer.concat(chunks), exceeded: true });
           return;
         }
         chunks.push(b);
         total += b.length;
       });
-      res.on('end', () => resolve({ status, headers: respHeaders, buffer: Buffer.concat(chunks), exceeded }));
+      res.on('end', () => finishResolve({ status, headers: respHeaders, buffer: Buffer.concat(chunks), exceeded }));
       res.on('error', err => {
-        if (exceeded) resolve({ status, headers: respHeaders, buffer: Buffer.concat(chunks), exceeded: true });
-        else reject(err);
+        if (exceeded) finishResolve({ status, headers: respHeaders, buffer: Buffer.concat(chunks), exceeded: true });
+        else finishReject(err);
       });
     });
-    req.on('error', reject);
+    req.on('error', finishReject);
     req.end();
   });
 }
@@ -263,29 +336,37 @@ export async function safeWebFetch({ url, maxChars = DEFAULT_MAX_CHARS } = {}, {
   assertResolvedScopeAllowed(currentUrl);
   const timeout = AbortSignal.timeout(15000);
   const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  const reqHeaders = { 'user-agent': `G0DC0D3/${APP_VERSION} (research-harness)`, 'accept': 'text/markdown, text/plain, text/html, application/json;q=0.9' };
+  const reqHeaders = {
+    'user-agent': `G0DC0D3/${APP_VERSION} (research-harness)`,
+    'accept': 'text/markdown, text/plain, text/html, application/json;q=0.9',
+    'accept-encoding': 'gzip, deflate, br',
+  };
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     onOutbound?.({ providerId: 'web.fetch', host: currentUrl.hostname, protocol: currentUrl.protocol.replace(':', ''), zdrClass: 'web-fetch', zdrFlags: ['ssrf-checked', 'dns-pinned'], secretsRedacted: 0, blocked: false });
     let status, respHeaders, buf, exceeded;
-    if (fetchImpl === fetch && currentUrl._validatedAddress) {
-      ({ status, headers: respHeaders, buffer: buf, exceeded } = await pinnedHttpGet(currentUrl, { headers: reqHeaders, signal: combinedSignal }));
-    } else {
-      const res = await fetchImpl(currentUrl.href, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: combinedSignal,
-        headers: reqHeaders
-      });
-      status = res.status;
-      respHeaders = res.headers;
-      if ([301, 302, 303, 307, 308].includes(status)) {
-        try { await res.body?.cancel?.(); } catch {}
-        buf = Buffer.alloc(0);
-        exceeded = false;
+    try {
+      if (fetchImpl === fetch && currentUrl._validatedAddress) {
+        ({ status, headers: respHeaders, buffer: buf, exceeded } = await pinnedHttpGet(currentUrl, { headers: reqHeaders, signal: combinedSignal }));
       } else {
-        ({ buffer: buf, exceeded } = await readBoundedResponseBuffer(res, MAX_RESPONSE_BYTES));
+        const res = await fetchImpl(currentUrl.href, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: combinedSignal,
+          headers: reqHeaders
+        });
+        status = res.status;
+        respHeaders = res.headers;
+        if ([301, 302, 303, 307, 308].includes(status)) {
+          try { await res.body?.cancel?.(); } catch {}
+          buf = Buffer.alloc(0);
+          exceeded = false;
+        } else {
+          ({ buffer: buf, exceeded } = await readBoundedResponseBuffer(res, MAX_RESPONSE_BYTES));
+        }
       }
+    } catch (err) {
+      throw wrapWebTransportError(err, { signal, timeout, code: 'WEB_FETCH_ERROR', targetLabel: `Fetch ${currentUrl.hostname}` });
     }
     if ([301, 302, 303, 307, 308].includes(status)) {
       const location = respHeaders.get('location');
@@ -302,7 +383,22 @@ export async function safeWebFetch({ url, maxChars = DEFAULT_MAX_CHARS } = {}, {
       continue;
     }
     const contentType = String(respHeaders.get('content-type') || 'text/plain').toLowerCase();
-    const sliced = buf.toString('utf8');
+    if (isBinaryContentType(contentType)) {
+      throw fault('WEB_FETCH_ERROR', `Unsupported binary content-type (${contentType.split(';')[0].trim()}) at ${currentUrl.hostname}.`);
+    }
+    const contentEncoding = respHeaders.get('content-encoding') || '';
+    const decodedBuf = decompressResponseBuffer(buf, contentEncoding);
+    if (decodedBuf.includes(0)) {
+      throw fault('WEB_FETCH_ERROR', `Response from ${currentUrl.hostname} contains binary NUL bytes and cannot be read as text.`);
+    }
+    const charsetMatch = /charset=([a-z0-9._-]+)/i.exec(contentType);
+    let sliced;
+    if (charsetMatch && !/^utf-?8$/i.test(charsetMatch[1])) {
+      try { sliced = new TextDecoder(charsetMatch[1], { fatal: false }).decode(decodedBuf); }
+      catch { sliced = decodedBuf.toString('utf8'); }
+    } else {
+      sliced = decodedBuf.toString('utf8');
+    }
     let title = '';
     let content = sliced;
     if (contentType.includes('text/html') || /^\s*<!doctype html|^\s*<html/i.test(sliced)) {
@@ -407,17 +503,22 @@ export async function safeWebSearch({ query, limit = 6 } = {}, { privacy = DEFAU
   const timeout = AbortSignal.timeout(15000);
   const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   onOutbound?.({ providerId: 'web.search', host: 'html.duckduckgo.com', protocol: 'https', zdrClass: 'web-search', zdrFlags: ['duckduckgo-html'], secretsRedacted: redactedQ.count, blocked: false });
-  const res = await fetchImpl(endpoint, {
-    method: 'GET',
-    redirect: 'manual',
-    signal: combinedSignal,
-    headers: { 'user-agent': `G0DC0D3/${APP_VERSION} (research-harness)`, 'accept': 'text/html' }
-  });
-  if (!res.ok) {
-    try { await res.body?.cancel?.(); } catch {}
-    throw fault(res.status === 429 ? 'SEARCH_RATE_LIMITED' : 'SEARCH_FAILED', `Web search returned HTTP ${res.status}; no search results were established.`);
+  let res, htmlBuf, exceeded;
+  try {
+    res = await fetchImpl(endpoint, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: combinedSignal,
+      headers: { 'user-agent': `G0DC0D3/${APP_VERSION} (research-harness)`, 'accept': 'text/html' }
+    });
+    if (!res.ok) {
+      try { await res.body?.cancel?.(); } catch {}
+      throw fault(res.status === 429 ? 'SEARCH_RATE_LIMITED' : 'SEARCH_FAILED', `Web search returned HTTP ${res.status}; no search results were established.`);
+    }
+    ({ buffer: htmlBuf, exceeded } = await readBoundedResponseBuffer(res, MAX_RESPONSE_BYTES));
+  } catch (err) {
+    throw wrapWebTransportError(err, { signal, timeout, code: 'SEARCH_FAILED', targetLabel: 'Web search' });
   }
-  const { buffer: htmlBuf, exceeded } = await readBoundedResponseBuffer(res, MAX_RESPONSE_BYTES);
   if (exceeded) throw fault('SEARCH_RESPONSE_TRUNCATED', 'Search response exceeded the response limit; results could not be established.');
   const html = htmlBuf.toString('utf8');
   // Detect challenge structure, not words inside ordinary result titles/snippets.

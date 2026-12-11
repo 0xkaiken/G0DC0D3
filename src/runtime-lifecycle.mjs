@@ -493,15 +493,21 @@ export class RuntimeLifecycleMixin {
     if (!['clean', 'minimal', 'unified', 'full'].includes(normalized)) {
       throw fault('INVALID_TASK', 'contextMode must be "clean", "minimal", "unified", or "full".');
     }
-    const task = this._assertOwnerSettingsIdle(id);
+    const task = this.getTask(id);
     if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot change context mode.');
+    const isRunning = this.runs.has(id) || this.broker.locks.has(id) || ['running', 'recovering', 'verifying'].includes(task.status);
     const updated = this.store.updateTask(id, current => {
       current.contextMode = normalized;
-      current.epoch += 1;
+      if (!isRunning) current.epoch += 1;
       return current;
     }, 'task.context_mode', { contextMode: normalized, source: 'owner' });
-    for (const p of new Set(this.providers.values())) {
-      try { p?.dropTaskSession?.(id)?.catch?.(() => {}); } catch {}
+    if (normalized === 'clean') {
+      try { this.store.removeChatTurnsFromFts?.(id); } catch {}
+    }
+    if (!isRunning) {
+      for (const p of new Set(this.providers.values())) {
+        try { p?.dropTaskSession?.(id)?.catch?.(() => {}); } catch {}
+      }
     }
     return updated;
   }

@@ -667,6 +667,30 @@ $('#new-model-options').addEventListener('change', event => {
 });
 $('#header-services-btn')?.addEventListener('click', () => openSettings('models'));
 $('#api-toggles-section')?.addEventListener('click', event => {
+  const expandBtn = event.target.closest('[data-expand-api-provider]');
+  if (expandBtn) {
+    const prov = expandBtn.dataset.expandApiProvider;
+    expandedApiProvider = expandedApiProvider === prov ? null : prov;
+    renderApiToggles();
+    if (expandedApiProvider === prov) {
+      $(`[data-update-api-key-form="${CSS.escape(prov)}"] input`)?.focus({ preventScroll: true });
+    }
+    return;
+  }
+  const removeKeyBtn = event.target.closest('[data-remove-api-key]');
+  if (removeKeyBtn) {
+    void removeApiProviderKey(removeKeyBtn.dataset.removeApiKey);
+    return;
+  }
+  const refreshCatBtn = event.target.closest('[data-refresh-api-catalog]');
+  if (refreshCatBtn) {
+    const prov = refreshCatBtn.dataset.refreshApiCatalog;
+    if (prov === 'openrouter') void loadOpenRouterCatalog(true);
+    else if (prov === 'venice') void loadVeniceCatalog(true);
+    else if (Object.hasOwn(directCatalogs, prov)) void loadDirectProviderCatalog(prov, true);
+    toast(`Refreshing ${humanize(prov)} catalog…`);
+    return;
+  }
   const toggleBtn = event.target.closest('[data-toggle-api-provider]');
   if (toggleBtn) {
     void toggleApiProvider(toggleBtn.dataset.toggleApiProvider, toggleBtn.dataset.toggleEnabled === 'true');
@@ -676,6 +700,20 @@ $('#api-toggles-section')?.addEventListener('click', event => {
   if (discCli && typeof disconnectCli === 'function') {
     void disconnectCli(discCli.dataset.disconnectCliQuick);
   }
+});
+$('#api-toggles-section')?.addEventListener('submit', event => {
+  const form = event.target.closest('[data-update-api-key-form]');
+  if (!form) return;
+  event.preventDefault();
+  const prov = form.dataset.updateApiKeyForm;
+  const input = form.querySelector('.api-provider-key-input');
+  const nextKey = (input?.value || '').trim();
+  if (!nextKey) {
+    toast('Paste a new API key first.');
+    input?.focus();
+    return;
+  }
+  void updateApiProviderKey(prov, nextKey);
 });
 $('#connected-services-hub')?.addEventListener('click', event => {
   if (event.target.closest('[data-refresh-services]')) {

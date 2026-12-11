@@ -28,7 +28,7 @@ export const HARD_DENY_SHELL_RULES = Object.freeze([
   Object.freeze({ tool: 'process.run', pattern: '*wget*|*zsh*', action: 'deny', reason: 'Block piped remote shell execution' }),
 ]);
 
-const READ_ONLY_SHELL_ALLOW_RULES = Object.freeze([
+export const READ_ONLY_SHELL_ALLOW_RULES = Object.freeze([
   Object.freeze({ tool: 'process.run', pattern: 'ls', action: 'allow', reason: 'Auto-allow read-only directory listing' }),
   Object.freeze({ tool: 'process.run', pattern: 'ls *', action: 'allow', reason: 'Auto-allow read-only directory listing' }),
   Object.freeze({ tool: 'process.run', pattern: 'pwd', action: 'allow', reason: 'Auto-allow read-only working directory check' }),

@@ -849,12 +849,24 @@ export class Runtime {
       let result;
       do {
         result = await this._run(id, controller);
-        const hasQueuedAfterTurn = Boolean(result.pendingMessages?.length || result.deferredMessages?.length);
-        if (controller.signal.aborted || !turnFinished(result) || !hasQueuedAfterTurn) break;
+        const canDrainPending = Boolean(
+          result.pendingMessages?.length
+          && !result.pendingApproval
+          && !result.pendingQuestion
+          && ['completed', 'waiting_input', 'blocked', 'paused_budget'].includes(result.status)
+        );
+        const hasQueuedAfterTurn = Boolean(canDrainPending || (turnFinished(result) && result.deferredMessages?.length));
+        if (controller.signal.aborted || !hasQueuedAfterTurn) break;
         const snapshot = await taskSnapshot(result.workspace);
         const current = this.getTask(id);
-        if (controller.signal.aborted || !turnFinished(current)) break;
-        const usePending = Boolean(current.pendingMessages?.length);
+        const canDrainCurrent = Boolean(
+          current.pendingMessages?.length
+          && !current.pendingApproval
+          && !current.pendingQuestion
+          && ['completed', 'waiting_input', 'blocked', 'paused_budget'].includes(current.status)
+        );
+        if (controller.signal.aborted || (!canDrainCurrent && !turnFinished(current))) break;
+        const usePending = Boolean(canDrainCurrent);
         const queueField = usePending ? 'pendingMessages' : 'deferredMessages';
         const [message, ...rest] = current[queueField] || [];
         if (!message) break;
@@ -894,7 +906,13 @@ export class Runtime {
         }
         if (this.closed || controller.signal.aborted) break;
         const applied = this.store.updateTask(id, live => {
-          if (!turnFinished(live) || live.epoch !== current.epoch) return live;
+          const canDrainLive = Boolean(
+            live.pendingMessages?.length
+            && !live.pendingApproval
+            && !live.pendingQuestion
+            && ['completed', 'waiting_input', 'blocked', 'paused_budget'].includes(live.status)
+          );
+          if ((usePending ? !canDrainLive : !turnFinished(live)) || live.epoch !== current.epoch) return live;
           const liveQueue = live[queueField] || [];
           const msgIdx = liveQueue.findIndex(m => m?.id === message.id);
           if (msgIdx < 0) return live;
@@ -1032,7 +1050,7 @@ export class Runtime {
       const remaining = until - Date.now();
       if (remaining <= 0) return true;
       if (catalog) {
-        const autoShortRetry = ['VENICE_RATE_LIMIT', 'PROVIDER_TIMEOUT', 'PROVIDER_FAILURE', 'PROVIDER_ERROR', 'provider_incomplete'].includes(pending?.reason) && matches && remaining <= 15000 && task.policy?.autoContinue !== false && !task.pendingMessages?.length;
+        const autoShortRetry = ['VENICE_RATE_LIMIT', 'PROVIDER_TIMEOUT', 'STREAM_IDLE_TIMEOUT', 'PROVIDER_FAILURE', 'PROVIDER_ERROR', 'provider_incomplete', 'UND_ERR_SOCKET', 'ECONNRESET', 'ETIMEDOUT', 'rate_limit', 'provider_unavailable', 'tool_protocol', 'TOOL_TIMEOUT', 'ABORT_ERR'].includes(pending?.reason) && matches && remaining <= 15000 && task.policy?.autoContinue !== false && !task.pendingMessages?.length;
         if (!autoShortRetry) {
           this._status(id, epoch, 'waiting_input', { code: 'VENICE_RETRY_AFTER', retryAt: until, message: 'Venice asked this chat to wait before sending another request.' });
           return false;
@@ -1071,7 +1089,14 @@ export class Runtime {
       }
       return this._effectivePermissionRules(context?.task);
     };
-    const timeout = new Promise((_, reject) => { timer = setTimeout(() => { child.abort(); reject(fault('PROVIDER_TIMEOUT', `Provider exceeded ${timeoutMs} ms.`)); }, timeoutMs); });
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const err = fault('PROVIDER_TIMEOUT', `Provider exceeded ${timeoutMs} ms.`);
+        err.retryable = true;
+        reject(err);
+        child.abort(err);
+      }, timeoutMs);
+    });
     const safeOnDelta = onDelta ? (delta => { if (!child.signal.aborted) onDelta(delta); }) : undefined;
     const turnPromise = Promise.resolve().then(() => provider.turn(context, { signal: child.signal, policySignal, turnTimeoutMs: timeoutMs, privacy, getPrivacy, getPermissionRules, onOutbound, extraSecrets, ...(profile ? { requestProfile: profile } : {}), ...(safeOnDelta ? { onDelta: safeOnDelta } : {}) }));
     turnPromise.catch(() => {});

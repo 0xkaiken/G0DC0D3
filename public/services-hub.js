@@ -75,11 +75,16 @@ function renderDirectProviderCatalogs() {
 }
 
 let apiToggleBusy = null;
+let expandedApiProvider = null;
+let apiKeyUpdateBusy = null;
 
 function renderApiToggles() {
   const section = $('#api-toggles-section');
   if (!section) return;
   const profiles = Array.isArray(state.connectedApiProviders) ? state.connectedApiProviders : [];
+  if (expandedApiProvider && !profiles.some(p => p.provider === expandedApiProvider)) {
+    expandedApiProvider = null;
+  }
   const liveCliAll = liveProviders().filter(p => ['codex', 'claude', 'antigravity-cli', 'gemini-cli', 'copilot-cli', 'grok-cli'].includes(p.kind));
   const cliGrouped = new Map();
   for (const p of liveCliAll) {
@@ -102,7 +107,10 @@ function renderApiToggles() {
   const activeCount = activeApiCount + liveCli.length + (liveLocal.length ? 1 : 0);
   const apiRows = profiles.map(p => {
     const enabled = p.enabled !== false;
-    const busy = apiToggleBusy === p.provider;
+    const busy = apiToggleBusy === p.provider || apiKeyUpdateBusy === p.provider;
+    const isExpanded = expandedApiProvider === p.provider;
+    const provEsc = escapeHTML(p.provider);
+    const labelEsc = escapeHTML(p.label || humanize(p.provider));
     const count = Number(p.modelCount ?? p.models?.length ?? 0);
     const directCat = directCatalogs[p.provider];
     const catalogNote = p.provider === 'openrouter' && enabled && openrouterCatalog.models.length > count
@@ -113,18 +121,40 @@ function renderApiToggles() {
           ? `${veniceCatalog.models.length} catalog`
           : `${count} ${count === 1 ? 'model' : 'models'}`;
     const storageLabel = p.storage === 'keychain' ? 'Local Vault' : p.storage === 'env' ? 'Env' : 'Session';
+    const keyBadge = p.keyHint ? ` · ${p.keyHint}` : '';
     const meta = enabled
-      ? `${catalogNote} · ${storageLabel}`
+      ? `${catalogNote} · ${storageLabel}${keyBadge}`
       : `Paused (${count} ${count === 1 ? 'model' : 'models'} hidden · key kept in ${storageLabel.toLowerCase()})`;
-    return `<div class="api-toggle-row ${enabled ? '' : 'is-disabled'}">
-      <div class="api-toggle-info">
-        <span class="api-toggle-title"><span class="svc-dot ${enabled ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span>${modelBrandSvg({ id: `${p.provider}:`, label: p.label || p.provider }, 13)}<span>${escapeHTML(p.label || humanize(p.provider))}</span></span>
-        <span class="api-toggle-meta">${escapeHTML(meta)}</span>
+    const canRefreshCatalog = enabled && (p.provider === 'openrouter' || p.provider === 'venice' || Object.hasOwn(directCatalogs, p.provider));
+    const drawerHtml = isExpanded ? `<div class="api-provider-drawer" data-api-provider-drawer="${provEsc}">
+      <div class="api-provider-meta-row">
+        ${p.endpoint ? `<span class="api-provider-meta-chip" title="${escapeHTML(p.endpoint)}">${escapeHTML(p.endpoint.replace(/^https?:\/\//, ''))}</span>` : ''}
+        <span class="api-provider-meta-chip">${escapeHTML(storageLabel)}${p.keyHint ? ` · ${escapeHTML(p.keyHint)}` : ''}</span>
       </div>
-      <button type="button" class="api-switch" role="switch" aria-checked="${enabled ? 'true' : 'false'}" data-toggle-api-provider="${escapeHTML(p.provider)}" data-toggle-enabled="${enabled ? 'false' : 'true'}" ${busy ? 'disabled' : ''}>
-        <span class="api-switch-track" aria-hidden="true"><span class="api-switch-thumb"></span></span>
-        <span>${busy ? 'Saving…' : enabled ? 'Active' : 'Disabled'}</span>
-      </button>
+      <form class="api-provider-key-form" data-update-api-key-form="${provEsc}">
+        <input type="password" class="api-provider-key-input" placeholder="Paste new ${labelEsc} API key to rotate…" autocomplete="off" spellcheck="false" maxlength="512" aria-label="New ${labelEsc} API key" ${busy ? 'disabled' : ''}>
+        <button type="submit" class="button button-secondary svc-action-btn" ${busy ? 'disabled' : ''}>${apiKeyUpdateBusy === p.provider ? 'Updating…' : 'Update key'}</button>
+      </form>
+      <div class="api-provider-drawer-actions">
+        ${canRefreshCatalog ? `<button type="button" class="button button-quiet svc-action-btn" data-refresh-api-catalog="${provEsc}" ${busy ? 'disabled' : ''}>Refresh catalog</button>` : ''}
+        ${p.canRemoveKey ? `<button type="button" class="button button-quiet svc-action-btn api-provider-remove-btn" data-remove-api-key="${provEsc}" ${busy ? 'disabled' : ''}>Remove saved key</button>` : `<span class="field-help api-provider-env-note">Configured via ${escapeHTML(p.apiKeyEnv || 'environment')}. Paste a key above to override in Local Vault.</span>`}
+      </div>
+    </div>` : '';
+    return `<div class="api-toggle-card ${enabled ? '' : 'is-disabled'}${isExpanded ? ' is-expanded' : ''}">
+      <div class="api-toggle-row ${enabled ? '' : 'is-disabled'}">
+        <div class="api-toggle-info">
+          <span class="api-toggle-title"><span class="svc-dot ${enabled ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span>${modelBrandSvg({ id: `${p.provider}:`, label: p.label || p.provider }, 13)}<span>${labelEsc}</span></span>
+          <span class="api-toggle-meta">${escapeHTML(meta)}</span>
+        </div>
+        <div class="api-toggle-controls">
+          <button type="button" class="button button-quiet svc-action-btn api-provider-settings-btn" data-expand-api-provider="${provEsc}" aria-expanded="${isExpanded ? 'true' : 'false'}" title="Update API key or manage ${labelEsc} settings">${isExpanded ? 'Close' : 'Settings'}</button>
+          <button type="button" class="api-switch" role="switch" aria-checked="${enabled ? 'true' : 'false'}" data-toggle-api-provider="${provEsc}" data-toggle-enabled="${enabled ? 'false' : 'true'}" ${busy ? 'disabled' : ''}>
+            <span class="api-switch-track" aria-hidden="true"><span class="api-switch-thumb"></span></span>
+            <span>${apiToggleBusy === p.provider ? 'Saving…' : enabled ? 'Active' : 'Disabled'}</span>
+          </button>
+        </div>
+      </div>
+      ${drawerHtml}
     </div>`;
   });
   const cliRows = liveCli.map(p => `<div class="api-toggle-row">
@@ -193,6 +223,94 @@ async function toggleApiProvider(provider, enabled) {
     toast(error.message);
   } finally {
     apiToggleBusy = null;
+    renderApiToggles();
+    renderServicesHub();
+  }
+}
+
+async function updateApiProviderKey(provider, key) {
+  const cleanProvider = String(provider || '').trim().toLowerCase();
+  const cleanKey = String(key || '').trim();
+  if (!cleanProvider || apiKeyUpdateBusy) return;
+  if (!cleanKey) {
+    toast('Paste a new API key first.');
+    return;
+  }
+  apiKeyUpdateBusy = cleanProvider;
+  renderApiToggles();
+  try {
+    const res = await api('/api/providers/key', {
+      method: 'POST',
+      body: JSON.stringify({ provider: cleanProvider, key: cleanKey }),
+    });
+    if (Array.isArray(res.connectedApiProviders)) state.connectedApiProviders = res.connectedApiProviders;
+    if (cleanProvider === 'openrouter') await loadOpenRouterCatalog(true);
+    else if (cleanProvider === 'venice') await loadVeniceCatalog(true);
+    else if (Object.hasOwn(directCatalogs, cleanProvider)) await loadDirectProviderCatalog(cleanProvider, true);
+    await refresh();
+    renderComposer();
+    if ($('#settings-dialog')?.open) {
+      await Promise.all([loadServices(true), loadModelGroups(selectedModelSort)]);
+      renderModelSettings();
+    }
+    if ($('#model-picker')?.open) renderModelPicker();
+    const label = state.connectedApiProviders.find(p => p.provider === cleanProvider)?.label || humanize(cleanProvider);
+    const msg = `Updated ${label} API key (${res.storage === 'keychain' ? 'saved to Local Vault' : 'session only'}).`;
+    setModelFeedback(msg);
+    toast(msg);
+  } catch (error) {
+    setModelFeedback(error.message || 'Could not update API key.', true);
+    toast(error.message || 'Could not update API key.');
+  } finally {
+    apiKeyUpdateBusy = null;
+    renderApiToggles();
+    renderServicesHub();
+  }
+}
+
+async function removeApiProviderKey(provider) {
+  const cleanProvider = String(provider || '').trim().toLowerCase();
+  if (!cleanProvider || apiKeyUpdateBusy) return;
+  const profile = state.connectedApiProviders.find(p => p.provider === cleanProvider);
+  const label = profile?.label || humanize(cleanProvider);
+  if (!window.confirm(`Remove the saved ${label} API key from Local Vault?`)) return;
+  apiKeyUpdateBusy = cleanProvider;
+  renderApiToggles();
+  try {
+    const res = await api('/api/providers/key', {
+      method: 'DELETE',
+      body: JSON.stringify({ provider: cleanProvider }),
+    });
+    if (Array.isArray(res.connectedApiProviders)) state.connectedApiProviders = res.connectedApiProviders;
+    if ('openrouterConnectionId' in res) state.openrouterConnectionId = res.openrouterConnectionId;
+    if ('veniceConnectionId' in res) state.veniceConnectionId = res.veniceConnectionId;
+    if (cleanProvider === 'openrouter') openrouterCatalog = { connected: false, models: [], registered: [], warning: '' };
+    else if (cleanProvider === 'venice') veniceCatalog = { connected: false, models: [], warning: '' };
+    else if (Object.hasOwn(directCatalogs, cleanProvider)) directCatalogs[cleanProvider] = { connected: false, models: [], registered: [], warning: '' };
+    if (expandedApiProvider === cleanProvider) expandedApiProvider = null;
+    await refresh();
+    if (preferredProvider && !state.providers.some(p => p.id === preferredProvider && p.available !== false)) {
+      const nextActive = state.providers.find(p => p.available !== false && p.kind !== 'scripted');
+      preferredProvider = nextActive?.id || '';
+      try {
+        if (preferredProvider) localStorage.setItem('g0dc0d3.preferredProvider', preferredProvider);
+        else localStorage.removeItem('g0dc0d3.preferredProvider');
+      } catch {}
+    }
+    renderComposer();
+    if ($('#settings-dialog')?.open) {
+      await Promise.all([loadServices(true), loadModelGroups(selectedModelSort)]);
+      renderModelSettings();
+    }
+    if ($('#model-picker')?.open) renderModelPicker();
+    const msg = `Removed saved ${label} API key.`;
+    setModelFeedback(msg);
+    toast(msg);
+  } catch (error) {
+    setModelFeedback(error.message || 'Could not remove API key.', true);
+    toast(error.message || 'Could not remove API key.');
+  } finally {
+    apiKeyUpdateBusy = null;
     renderApiToggles();
     renderServicesHub();
   }
@@ -563,26 +681,38 @@ function buildOverwatchAskPrompt({ report = null, finding = null, alert = null }
   }
   if (finding) {
     const ranWhen = report?.ranAt ? new Date(report.ranAt).toLocaleString() : 'recent sweep';
+    const isTaskScope = report?.scope === 'task';
     return [
-      `Overwatch Security Sweep (${ranWhen}) flagged this finding — please explain what it means, whether it looks like a real security risk or a benign false positive, and exact next steps:`,
+      isTaskScope
+        ? `Overwatch Per-Chat Recon ("${report.taskTitle || report.taskId || 'chat'}", ${ranWhen}) flagged this finding — please explain what it means, whether it looks like a real security risk or a benign developer artifact, and exact next steps:`
+        : `Overwatch Security Sweep (${ranWhen}) flagged this finding — please explain what it means, whether it looks like a real security risk or a benign false positive, and exact next steps:`,
       '',
       `- Severity: ${String(finding.severity || 'medium').toUpperCase()}`,
       `- Title: ${finding.title || 'Flagged finding'}`,
       finding.detail ? `- Detail: ${finding.detail}` : '',
       finding.path ? `- Path: ${finding.path}` : '',
-      report?.headline ? `- Sweep verdict: ${report.headline}` : '',
+      report?.headline ? `- Verdict: ${report.headline}` : '',
     ].filter(Boolean).join('\n');
   }
   if (report) {
     const ranWhen = report.ranAt ? new Date(report.ranAt).toLocaleString() : 'recent sweep';
     const findings = Array.isArray(report.findings) ? report.findings : [];
+    const isTaskScope = report.scope === 'task';
+    const cp = report.chatProfile;
+    const postureLine = isTaskScope && cp
+      ? `- Posture: ${cp.archetype || 'chat'} · workspace=${cp.workspaceMode || 'none'} · shell=${cp.shellEnabled ? 'on' : 'off'} · network=${cp.networkEnabled ? 'on' : 'off'} · context=${cp.contextMode || 'unified'}${cp.elevatedAllowRules ? ` · ${cp.elevatedAllowRules} standing allow rule(s)` : ''}`
+      : '';
     const lines = [
-      `Please review this Overwatch Security Sweep report (${ranWhen}) and give me a concise triage of what matters, what is benign, and any recommended fixes:`,
+      isTaskScope
+        ? `Please review this Overwatch Per-Chat Recon report for "${report.taskTitle || report.taskId || 'chat'}" (${ranWhen}) and give me a concise triage of what matters, what is benign, and any recommended fixes:`
+        : `Please review this Overwatch Security Sweep report (${ranWhen}) and give me a concise triage of what matters, what is benign, and any recommended fixes:`,
       '',
       `- Status: ${String(report.status || 'completed').toUpperCase()}`,
+      isTaskScope ? `- Chat: ${report.taskTitle || report.taskId || 'session'}` : '',
+      postureLine,
       `- Headline: ${report.headline || 'Security sweep completed'}`,
       report.summary ? `- Summary: ${report.summary}` : '',
-    ];
+    ].filter(Boolean);
     if (findings.length) {
       lines.push('', `Findings (${findings.length}):`);
       for (const f of findings.slice(0, 12)) {
@@ -629,6 +759,22 @@ function formatOverwatchReportSummaryLine(r) {
   const findingsCount = Array.isArray(r?.findings) ? r.findings.length : 0;
   const ranWhen = r?.ranAt ? new Date(r.ranAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
   return { badgeLabel, badgeClass, findingsCount, ranWhen };
+}
+function renderOverwatchChatPostureHtml(report) {
+  if (!report || report.scope !== 'task' || !report.chatProfile) return '';
+  const cp = report.chatProfile;
+  const ctxLabel = cp.contextMode === 'full' ? 'deep recall' : cp.contextMode === 'clean' ? 'clean slate' : (cp.contextMode || 'unified');
+  const pills = [
+    { text: cp.archetype || 'chat', elevated: Boolean(cp.autopilotActive) },
+    { text: `ws: ${cp.workspaceMode || 'none'}`, elevated: cp.workspaceMode === 'live_rw' || cp.workspaceMode === 'direct' },
+    { text: `shell: ${cp.shellEnabled ? 'on' : 'off'}`, elevated: Boolean(cp.shellEnabled) },
+    { text: `net: ${cp.networkEnabled ? 'on' : 'off'}`, elevated: Boolean(cp.networkEnabled) },
+    { text: `ctx: ${ctxLabel}`, elevated: cp.contextMode === 'full' && (cp.shellEnabled || cp.networkEnabled) },
+  ];
+  if (cp.elevatedAllowRules > 0) {
+    pills.push({ text: `${cp.elevatedAllowRules} allow rule${cp.elevatedAllowRules === 1 ? '' : 's'}`, elevated: true });
+  }
+  return `<div class="ow-posture-pills" aria-label="Chat permissions and sandbox posture">${pills.map(p => `<span class="ow-posture-pill${p.elevated ? ' is-elevated' : ''}">${escapeHTML(p.text)}</span>`).join('')}</div>`;
 }
 function renderOverwatchFindingsList(findings, reportIdx, { limit = 12 } = {}) {
   if (!Array.isArray(findings) || !findings.length) return '';
@@ -810,6 +956,42 @@ async function runOverwatchSweepAction({ openSettingsAfter = false } = {}) {
     overwatchBusy = false;
     renderOverseerSection();
     renderOverseerEdge();
+  }
+}
+
+async function runTaskOverwatchScanAction(taskId, { openPopover = true } = {}) {
+  const cleanId = String(taskId || '').trim();
+  if (!cleanId) return;
+  if (overwatchBusy) {
+    toast('An Overwatch scan is already running.');
+    return;
+  }
+  overwatchBusy = true;
+  renderOverseerSection();
+  renderOverseerEdge();
+  const taskObj = state.tasks.find(t => t.id === cleanId);
+  const label = taskObj?.title ? `"${String(taskObj.title).slice(0, 48)}"` : 'chat';
+  toast(`Overwatch: scanning ${label}…`);
+  let ok = false;
+  try {
+    const res = await api('/api/overwatch/scan-task', { method: 'POST', body: JSON.stringify({ taskId: cleanId }) });
+    if (res.overwatch) {
+      overwatchData = res.overwatch;
+      state.overwatch = res.overwatch;
+    }
+    const r = res.report;
+    const statusWord = r?.status === 'all_clear' ? 'All Clear ✓' : (r?.status || 'done').toUpperCase();
+    toast(`Overwatch Recon (${statusWord}): ${r?.headline || 'Completed.'}`);
+    ok = true;
+  } catch (error) {
+    toast(error.message || 'Per-chat Overwatch scan failed.');
+  } finally {
+    overwatchBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+  }
+  if (ok && openPopover) {
+    toggleOverseerPopover(true, { skipReload: true });
   }
 }
 
@@ -1019,19 +1201,25 @@ function renderOverseerEdge() {
       const owBodyHtml = owLast ? (() => {
         const { badgeLabel, badgeClass, findingsCount, ranWhen } = formatOverwatchReportSummaryLine(owLast);
         const c = owLast.counts || {};
-        const stats = `${c.tasksAudited || 0} tasks · ${c.memoriesAudited || 0} mem · ${c.filesScanned || 0} files · ${c.configsAudited || 0} configs · ${c.hygieneChecked || 0} hygiene · ${c.persistenceChecked || 0} hooks`;
+        const isTaskScope = owLast.scope === 'task';
+        const stats = isTaskScope
+          ? `${c.eventsAudited || 0} events · ${c.operationsAudited || 0} ops · ${c.filesScanned || 0} files · ${c.permissionsAudited || 0} perms${c.outboundChecked ? ` · ${c.outboundChecked} egress` : ''}`
+          : `${c.tasksAudited || 0} tasks · ${c.memoriesAudited || 0} mem · ${c.filesScanned || 0} files · ${c.configsAudited || 0} configs · ${c.hygieneChecked || 0} hygiene · ${c.persistenceChecked || 0} hooks`;
         const findings = Array.isArray(owLast.findings) ? owLast.findings : [];
         const actions = Array.isArray(owLast.recommendedActions) ? owLast.recommendedActions : [];
-        return `<details class="ow-pop-report" ${owUnread && findingsCount > 0 ? 'open' : ''}>
+        const autoOpen = owUnread && (findingsCount > 0 || isTaskScope);
+        return `<details class="ow-pop-report" ${autoOpen ? 'open' : ''}>
           <summary data-overwatch-mark-seen>
             <span class="ow-pop-report-left">
               <span class="${badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(badgeLabel)}</span>
+              ${isTaskScope ? `<span class="ow-scope-pill" title="${escapeHTML(owLast.taskTitle || owLast.taskId || '')}">Chat</span>` : ''}
               ${owUnread ? '<span class="ow-new-pill">New</span>' : ''}
               <span class="ow-pop-headline" title="${escapeHTML(owLast.headline || 'Security sweep completed')}">${escapeHTML(owLast.headline || 'Security sweep completed')}</span>
             </span>
             <span class="ow-pop-time">${escapeHTML(ranWhen)}${findingsCount > 0 ? ` · ${findingsCount} flagged` : ''}</span>
           </summary>
           <div class="ow-pop-report-body">
+            ${renderOverwatchChatPostureHtml(owLast)}
             ${owLast.summary ? `<p class="overwatch-verdict-summary">${escapeHTML(owLast.summary)}</p>` : ''}
             <p class="overwatch-verdict-stats">${escapeHTML(stats)} · ${escapeHTML(String(owLast.durationMs || 0))}ms</p>
             ${actions.length ? `<ul class="overwatch-actions-list">${actions.map(a => `<li>${escapeHTML(a)}</li>`).join('')}</ul>` : ''}
@@ -1048,10 +1236,11 @@ function renderOverseerEdge() {
               const rFindings = Array.isArray(r.findings) ? r.findings : [];
               return `<details class="ow-history-item">
                 <summary>
-                  <span class="ow-pop-report-left"><span class="${info.badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(info.badgeLabel)}</span><span class="ow-pop-headline" title="${escapeHTML(r.headline || 'Sweep completed')}">${escapeHTML(r.headline || 'Sweep completed')}</span></span>
+                  <span class="ow-pop-report-left"><span class="${info.badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(info.badgeLabel)}</span>${r.scope === 'task' ? `<span class="ow-scope-pill" title="${escapeHTML(r.taskTitle || r.taskId || '')}">Chat</span>` : ''}<span class="ow-pop-headline" title="${escapeHTML(r.headline || 'Sweep completed')}">${escapeHTML(r.headline || 'Sweep completed')}</span></span>
                   <span class="ow-pop-time">${escapeHTML(info.ranWhen)}${info.findingsCount > 0 ? ` · ${info.findingsCount}` : ''}</span>
                 </summary>
                 <div class="ow-pop-report-body">
+                  ${renderOverwatchChatPostureHtml(r)}
                   ${r.summary ? `<p class="overwatch-verdict-summary">${escapeHTML(r.summary)}</p>` : ''}
                   ${renderOverwatchFindingsList(rFindings, idx, { limit: 6 })}
                   ${info.findingsCount > 0 ? `<div class="ow-pop-report-actions"><button type="button" class="button button-quiet svc-action-btn" data-overwatch-ask-report="${idx}">Ask model about run</button></div>` : ''}
@@ -1114,7 +1303,7 @@ function renderOverseerEdge() {
   }
 }
 
-function toggleOverseerPopover(force) {
+function toggleOverseerPopover(force, { skipReload = false } = {}) {
   const pop = $('#overseer-popover');
   const btn = $('#overseer-toggle');
   if (!pop) return;
@@ -1124,7 +1313,7 @@ function toggleOverseerPopover(force) {
   btn?.setAttribute('aria-expanded', String(open));
   if (open) {
     renderOverseerEdge();
-    void loadOverseer();
+    if (!skipReload) void loadOverseer();
   }
 }
 
@@ -1165,15 +1354,27 @@ function renderOverwatchPanelHtml() {
     const tone = last.status === 'all_clear' ? 'is-clear' : last.status === 'advisory' ? 'is-advisory' : last.status === 'warning' ? 'is-warning' : 'is-critical';
     const lastInfo = formatOverwatchReportSummaryLine(last);
     const c = last.counts || {};
-    const stats = [
-      `${c.tasksAudited || 0} tasks`,
-      `${c.eventsAudited || 0} events`,
-      `${c.memoriesAudited || 0} memories`,
-      `${c.filesScanned || 0} files`,
-      `${c.configsAudited || 0} MCP/skills`,
-      `${c.hygieneChecked || 0} hygiene`,
-      `${c.persistenceChecked || 0} hooks/agents`,
-    ].join(' · ');
+    const isTaskScope = last.scope === 'task';
+    const rawTitle = String(last.taskTitle || last.taskId || 'session');
+    const shortTitle = rawTitle.length > 48 ? `${rawTitle.slice(0, 47)}…` : rawTitle;
+    const stats = isTaskScope
+      ? [
+          `chat: ${shortTitle}`,
+          `${c.eventsAudited || 0} events`,
+          `${c.operationsAudited || 0} ops`,
+          `${c.filesScanned || 0} files`,
+          `${c.permissionsAudited || 0} perms`,
+          ...(c.outboundChecked ? [`${c.outboundChecked} egress`] : []),
+        ].join(' · ')
+      : [
+          `${c.tasksAudited || 0} tasks`,
+          `${c.eventsAudited || 0} events`,
+          `${c.memoriesAudited || 0} memories`,
+          `${c.filesScanned || 0} files`,
+          `${c.configsAudited || 0} MCP/skills`,
+          `${c.hygieneChecked || 0} hygiene`,
+          `${c.persistenceChecked || 0} hooks/agents`,
+        ].join(' · ');
     const findings = Array.isArray(last.findings) ? last.findings : [];
     const actions = Array.isArray(last.recommendedActions) ? last.recommendedActions : [];
     const findingsHtml = renderOverwatchFindingsList(findings, 0, { limit: 12 });
@@ -1184,12 +1385,14 @@ function renderOverwatchPanelHtml() {
     reportHtml = `<div class="overwatch-verdict ${tone}" role="status">
       <div class="overwatch-verdict-head">
         <span class="${lastInfo.badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(lastInfo.badgeLabel)}</span>
+        ${isTaskScope ? `<span class="ow-scope-pill" title="${escapeHTML(rawTitle)}">Chat</span>` : ''}
         <strong>${escapeHTML(last.headline || 'Security sweep completed')}</strong>
         <span class="overwatch-verdict-time">${escapeHTML(ranWhen)}${last.overseerReview?.providerId ? ` · Triaged by ${escapeHTML(last.overseerReview.providerId)}` : ''}</span>
         ${findings.length > 0 ? '<button type="button" class="button button-secondary svc-action-btn" data-overwatch-ask-report="0">Ask model</button>' : ''}
       </div>
+      ${renderOverwatchChatPostureHtml(last)}
       <p class="overwatch-verdict-summary">${escapeHTML(last.summary || '')}</p>
-      <p class="overwatch-verdict-stats">${escapeHTML(stats)} · ${escapeHTML(String(last.durationMs || 0))}ms</p>
+      <p class="overwatch-verdict-stats" title="${isTaskScope ? escapeHTML(rawTitle) : ''}">${escapeHTML(stats)} · ${escapeHTML(String(last.durationMs || 0))}ms</p>
       ${actionsHtml}${findingsHtml}
     </div>`;
   }
@@ -2176,6 +2379,7 @@ function renderTasks(force = false) {
   const pinSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 3.5 4 4-2 2 .8 4.2-2.8-2.8-3.8 3.8-1-1 3.8-3.8-2.8-2.8L12.5 3.5ZM4.5 15.5 8 12"/></svg>';
   const moreSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4.5" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="15.5" cy="10" r="1.4" fill="currentColor" stroke="none"/></svg>';
   const autopilotSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.2 7.2a3.3 3.3 0 1 0 0 5.6c1.6-1 3.8-4.6 5.6-5.6a3.3 3.3 0 1 1 0 5.6c-1.8-1-4-4.6-5.6-5.6Z"/></svg>';
+  const overwatchSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 16.5 5v4.8c0 3.7-2.6 6.8-6.5 7.7-3.9-.9-6.5-4-6.5-7.7V5L10 2.5Z"/><path d="M7.5 10.2 9.2 12l3.4-3.6"/></svg>';
   const renameSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 3.5a2.1 2.1 0 0 1 3 3L7 16l-4 1 1-4 9.5-9.5Z"/></svg>';
   const deleteSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 6h10M8 6V4h4v2M6.5 6l.7 10h5.6l.7-10"/></svg>';
   $('#task-list').innerHTML = tasks.length ? [...groups.values()].map(group => `<section class="task-project-group${group.pinned ? ' is-pinned-group' : ''}">${showGroupHeadings ? `<h3 class="task-project-heading" title="${escapeHTML(group.label)}">${group.pinned ? pinSvg : '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5l2 2h7v9H3z"/></svg>'}<span>${escapeHTML(group.label)}</span></h3>` : ''}${group.tasks.map(task => {
@@ -2188,8 +2392,8 @@ function renderTasks(force = false) {
     const apSectionHtml = apActive
       ? `<div class="task-row-menu-section-label is-live" role="presentation">∞ Autopilot · ${escapeHTML(apRem)} left</div><button type="button" class="task-row-menu-item is-autopilot-primary" role="menuitem" data-autopilot-task="${tid}">${autopilotSvg}<span>Configure Autopilot…</span></button><button type="button" class="task-row-menu-item is-danger" role="menuitem" data-stop-autopilot-task="${tid}">${autopilotSvg}<span>Stop Autopilot</span></button><div class="task-row-menu-sep" role="separator"></div>`
       : `<div class="task-row-menu-section-label" role="presentation">Autopilot · Self-prompt</div><button type="button" class="task-row-menu-item is-autopilot-primary" role="menuitem" data-autopilot-task="${tid}">${autopilotSvg}<span>Put on Autopilot…</span><span class="task-row-menu-hint">Custom</span></button><div class="task-row-ap-quick" role="group" aria-label="Quick start Autopilot for ${tLabel}"><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="5" title="Start Autopilot immediately for 5 minutes">5m</button><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="15" title="Start Autopilot immediately for 15 minutes">15m</button><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="30" title="Start Autopilot immediately for 30 minutes">30m</button><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="60" title="Start Autopilot immediately for 1 hour">1h</button></div><div class="task-row-menu-sep" role="separator"></div>`;
-    const menuHtml = `<div class="task-row-menu hidden" role="menu" aria-label="Actions for ${tLabel}" data-task-menu-panel="${tid}">${apSectionHtml}<button type="button" class="task-row-menu-item" role="menuitem" data-pin-task="${tid}">${pinSvg}<span>${isPinned ? 'Unpin' : 'Pin'}</span></button><button type="button" class="task-row-menu-item" role="menuitem" data-rename-task="${tid}">${renameSvg}<span>Rename</span></button>${!busy ? `<button type="button" class="task-row-menu-item is-danger" role="menuitem" data-delete-task="${tid}">${deleteSvg}<span>Delete</span></button>` : ''}</div>`;
-    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}${isPinned ? ' is-pinned' : ''}${apActive ? ' is-autopilot' : ''}${task.pendingApproval ? ' is-approval-waiting' : ''}" data-task-row="${tid}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${tid}" draggable="true" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${tLabel} — ${escapeHTML(apActive ? `Autopilot active (${apRem} left)` : task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · Right-click for Autopilot, Pin, Rename, Delete"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${tLabel}</span>${apActive ? `<span class="task-autopilot-badge" title="${escapeHTML(`Autopilot active · ${apRem} left${task.autopilot.useTwin ? ' · Overseer Twin' : ''}`)}">∞ ${escapeHTML(apRem)}</span>` : ''}${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pill" title="Approval required — click to review">APPROVAL</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.lastMessageAt ?? task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action task-row-more" data-task-menu-trigger="${tid}" aria-haspopup="menu" aria-expanded="false" title="Autopilot, pin, rename, or delete (or right-click)" aria-label="Actions for ${tLabel}">${moreSvg}</button></span>${menuHtml}</div>`;
+    const menuHtml = `<div class="task-row-menu hidden" role="menu" aria-label="Actions for ${tLabel}" data-task-menu-panel="${tid}">${apSectionHtml}<button type="button" class="task-row-menu-item" role="menuitem" data-overwatch-scan-task="${tid}" title="Run a read-only Overwatch recon &amp; permissions scan for this chat">${overwatchSvg}<span>Overwatch Scan</span><span class="task-row-menu-hint">Recon</span></button><div class="task-row-menu-sep" role="separator"></div><button type="button" class="task-row-menu-item" role="menuitem" data-pin-task="${tid}">${pinSvg}<span>${isPinned ? 'Unpin' : 'Pin'}</span></button><button type="button" class="task-row-menu-item" role="menuitem" data-rename-task="${tid}">${renameSvg}<span>Rename</span></button>${!busy ? `<button type="button" class="task-row-menu-item is-danger" role="menuitem" data-delete-task="${tid}">${deleteSvg}<span>Delete</span></button>` : ''}</div>`;
+    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}${isPinned ? ' is-pinned' : ''}${apActive ? ' is-autopilot' : ''}${task.pendingApproval ? ' is-approval-waiting' : ''}" data-task-row="${tid}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${tid}" draggable="true" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${tLabel} — ${escapeHTML(apActive ? `Autopilot active (${apRem} left)` : task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · Right-click for Autopilot, Overwatch Scan, Pin, Rename, Delete"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${tLabel}</span>${apActive ? `<span class="task-autopilot-badge" title="${escapeHTML(`Autopilot active · ${apRem} left${task.autopilot.useTwin ? ' · Overseer Twin' : ''}`)}">∞ ${escapeHTML(apRem)}</span>` : ''}${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pill" title="Approval required — click to review">APPROVAL</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.lastMessageAt ?? task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action task-row-more" data-task-menu-trigger="${tid}" aria-haspopup="menu" aria-expanded="false" title="Autopilot, Overwatch Scan, pin, rename, or delete (or right-click)" aria-label="Actions for ${tLabel}">${moreSvg}</button></span>${menuHtml}</div>`;
   }).join('')}</section>`).join('') : `<p class="sidebar-empty">${query ? 'No matching conversations.' : 'Your conversations will appear here.'}</p>`;
   window.G0DAutopilot?.ensureCountdownTicker?.();
   if (typeof renderGlobalApprovalBar === 'function') renderGlobalApprovalBar();

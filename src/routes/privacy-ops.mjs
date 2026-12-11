@@ -29,6 +29,11 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     send(res, 200, await runtime.runOverwatchSweepNow({ trigger: 'manual' }));
     return true;
   }
+  if (req.method === 'POST' && url.pathname === '/api/overwatch/scan-task') {
+    const body = await readBody(req);
+    send(res, 200, await runtime.runTaskOverwatchScanNow(body?.taskId, { trigger: 'task_scan' }));
+    return true;
+  }
   if (req.method === 'DELETE' && url.pathname === '/api/overwatch/alerts') {
     const body = await readOptionalBody(req);
     send(res, 200, runtime.clearOverwatchAlerts({ includeHistory: Boolean(body?.includeHistory) }));
