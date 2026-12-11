@@ -937,11 +937,15 @@ details[open] > .thinking-summary .thinking-hover-hint {
 .live-rail-count-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  padding: 2px 7px;
   cursor: pointer;
   background: transparent;
-  color: inherit;
-  font: inherit;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: .72rem;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
 }
 .live-rail-count-btn:hover {
   border-color: var(--control-line, var(--line));
