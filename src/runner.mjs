@@ -1146,7 +1146,7 @@ export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = 
           placeholderDirs,
           env: winEnv,
           network: effectiveNetwork,
-          timeoutMs: 5000,
+          timeoutMs: 12000,
           roFiles: [],
           stdinMode: 'cancel-on-eof',
         });
@@ -1157,7 +1157,7 @@ export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = 
         const probe = await spawnBounded(helper, ['--run-sandbox', probeManifestPath], {
           cwd: directory,
           env: process.env,
-          timeoutMs: 7000,
+          timeoutMs: 15000,
           signal,
           sampleDescendants: false,
           cancelOnStdinEof: true,
