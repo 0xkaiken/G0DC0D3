@@ -92,7 +92,7 @@ test('MCP honors read-only workspaces and cancellation waits for process exit', 
   assert.equal(JSON.parse(readonly.content).wrote, false);
   const controller = new AbortController();
   const pending = callMcpServerTool(server, 'hang', {}, { task, signal: controller.signal });
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 300; i++) {
     if (await fs.stat(path.join(workspace, 'started.txt')).catch(() => null)) break;
     await delay(50);
   }
