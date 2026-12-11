@@ -16,15 +16,22 @@ const worker = fileURLToPath(new URL('./file-effects-worker.mjs', import.meta.ur
 export async function applyFileEffect(scope, effect, { signal } = {}) {
   if (scope.readOnly) throw Object.assign(new Error('Directory is read-only.'), { code: 'WORKSPACE_READ_ONLY' });
   const root = await fs.realpath(scope.root);
-  if (root !== path.resolve(scope.root)) throw Object.assign(new Error('Authorized file root was redirected.'), { code: 'WORKSPACE_CHANGED' });
+  const resolvedScope = path.resolve(scope.root);
+  const sameRoot = process.platform === 'win32'
+    ? root.toLowerCase() === resolvedScope.toLowerCase()
+    : root === resolvedScope;
+  if (!sameRoot) throw Object.assign(new Error('Authorized file root was redirected.'), { code: 'WORKSPACE_CHANGED' });
   const st = await fs.stat(root);
   const task = {
     workspace: root, workspaceMode: 'live_rw',
     workspaceIdentity: { dev: st.dev, ino: st.ino, birthtimeMs: st.birthtimeMs },
     extraDirectories: [], execution: { enabled: true, network: false },
   };
+  const workerCommand = process.platform === 'win32'
+    ? `"${process.execPath}" "${worker}"`
+    : `exec ${shellQuote(process.execPath)} ${shellQuote(worker)}`;
   const result = await withTaskProcess(task,
-    { command: `exec ${shellQuote(process.execPath)} ${shellQuote(worker)}`, timeoutMs: 30000 },
+    { command: workerCommand, timeoutMs: 30000 },
     { signal, input: JSON.stringify({ ...effect, root, path: scope.relPath }), readFiles: [worker], authenticateGh: false });
   // A killed worker may have completed the rename. Let the operation journal
   // record uncertainty rather than automatically retrying a possible effect.

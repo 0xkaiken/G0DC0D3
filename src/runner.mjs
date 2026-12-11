@@ -909,10 +909,12 @@ export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = 
       resolveReadOnlySourceNodeModules(task, root)
     ]);
     const extraReadOnlyRoots = [...(sourceDeps ? [sourceDeps.dir] : []), ...extraReadOnlyDirs];
+    const extraReadOnlyFiles = [];
     for (const filename of readFiles) {
       const real = await fs.realpath(filename);
       if (!(await fs.stat(real)).isFile()) throw fault('PATH_DENIED', 'Integration runtime grants must name files, not directories.');
-      extraReadOnlyRoots.push(real);
+      if (process.platform === 'win32') extraReadOnlyFiles.push(real);
+      else extraReadOnlyRoots.push(real);
     }
     const extraReadWriteRoots = [...extraReadWriteDirs];
     const extraRootsSig = `${workspaceReadOnly ? 'ro' : 'rw'}:${extraReadOnlyDirs.join(',')}|${extraReadWriteDirs.join(',')}`;
@@ -1064,6 +1066,14 @@ export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = 
         DO_NOT_TRACK: '1',
         G0DC0D3_EXECUTION: 'sandboxed',
       };
+      for (const [key, value] of Object.entries(processEnv || {})) {
+        if (!Object.hasOwn(winEnv, key) && /^[A-Z_][A-Z0-9_]*$/.test(key) && !/^(?:.*PROXY|NODE_OPTIONS|NODE_PATH|DYLD_.*|LD_.*|G0D_.*)$/.test(key) && typeof value === 'string' && !value.includes('\0')) {
+          winEnv[key] = value;
+        }
+      }
+      if (proxy?.env) {
+        Object.assign(winEnv, proxy.env);
+      }
       if (extraEnv && typeof extraEnv === 'object' && !Array.isArray(extraEnv)) {
         for (const [k, v] of Object.entries(extraEnv)) {
           if (/^G0D_HOOK_[A-Z0-9_]+$/.test(k) && typeof v === 'string' && !v.includes('\0')) {
@@ -1183,11 +1193,12 @@ export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = 
         readOnlyOverrideDirs,
         placeholderDirs,
         env: winEnv,
-        network: effectiveNetwork,
+        network: directNetwork,
+        allowLoopback: Boolean(allowLoopback || networkPolicy.mode === 'scoped'),
         timeoutMs: effectiveRunTimeout,
         allowChildProcesses: !authenticatedGh,
-        roFiles: [...runtime.runtimeFiles, ...(authenticatedGh ? [authenticatedGh.binary] : [])],
-        stdinMode: 'cancel-on-eof',
+        roFiles: [...runtime.runtimeFiles, ...extraReadOnlyFiles, ...(authenticatedGh ? [authenticatedGh.binary] : [])],
+        stdinMode: input !== undefined ? 'pipe' : 'cancel-on-eof',
       });
       const runManifestDir = path.join(scratch, 'run-manifest');
       await checkWindowsPrivatePath(runManifestDir, { directory: true });
@@ -1209,7 +1220,7 @@ export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = 
         signal,
         onOutput,
         sampleDescendants: false,
-        cancelOnStdinEof: true,
+        cancelOnStdinEof: input === undefined,
       });
       const timedOut = Boolean(result?.timedOut || result?.exitCode === 124);
       return {

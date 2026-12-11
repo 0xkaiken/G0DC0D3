@@ -578,7 +578,8 @@ export class OutboundAuditLog {
       zdrFlags: Array.isArray(entry.zdrFlags) ? [...entry.zdrFlags] : [],
       secretsRedacted: Number(entry.secretsRedacted || 0),
       blocked: Boolean(entry.blocked),
-      reason: entry.reason ? String(entry.reason).slice(0, 240) : null
+      reason: entry.reason ? String(entry.reason).slice(0, 240) : null,
+      ...(entry.taskId ? { taskId: String(entry.taskId) } : {}),
     };
     this.entries.push(item);
     if (this.entries.length > this.maxEntries) {

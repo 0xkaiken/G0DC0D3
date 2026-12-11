@@ -166,7 +166,7 @@
   .settings-footer { background: var(--bg-elevated); }
   .segmented { background: #f0eef3; }
   .segmented label:has(input:checked)>span, .segmented>button[aria-pressed=true] { background: #ffffff; color: #1a1a1e; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
-  .approval-banner { border-color: var(--control-line); background: var(--panel-soft); box-shadow: 0 6px 20px rgba(26, 26, 30, .08); }
+  .approval-banner { background: var(--panel-soft); box-shadow: 0 6px 20px rgba(26, 26, 30, .08); }
   .approval-tool, .approval-target { background: var(--bg); border-color: var(--line-subtle); color: var(--text); }
   .approval-reason { color: var(--muted); }
   .subscription-card { background: #f8f7fa; }
@@ -290,7 +290,7 @@
   .settings-footer { background: var(--bg-elevated); }
   .segmented { background: #f0eef3; }
   .segmented label:has(input:checked)>span, .segmented>button[aria-pressed=true] { background: #ffffff; color: #1a1a1e; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
-  .approval-banner { border-color: var(--control-line); background: var(--panel-soft); box-shadow: 0 6px 20px rgba(26, 26, 30, .08); }
+  .approval-banner { background: var(--panel-soft); box-shadow: 0 6px 20px rgba(26, 26, 30, .08); }
   .approval-tool, .approval-target { background: var(--bg); border-color: var(--line-subtle); color: var(--text); }
   .approval-reason { color: var(--muted); }
   .subscription-card { background: #f8f7fa; }

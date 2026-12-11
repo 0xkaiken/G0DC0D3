@@ -827,12 +827,18 @@ export class RuntimeOverseerOpsMixin {
         signal: ctrl.signal,
       });
       if (this.closed || ctrl.signal.aborted || this._burnEpoch !== burnEpoch) return { ok: false, closed: true, report };
-      if (!this.getPrivacy().settings.ephemeralSession) {
+      const ephemeral = this.getPrivacy().settings.ephemeralSession === true;
+      if (!ephemeral) {
         const prev = this.store.getLocalState('overwatchHistory', []);
         const nextHistory = [report, ...(Array.isArray(prev) ? prev : [])].slice(0, MAX_HISTORY_REPORTS);
         this.store.setLocalState('overwatchHistory', nextHistory);
       }
-      return { ok: true, report, overwatch: this.getOverwatch() };
+      const owState = this.getOverwatch();
+      if (ephemeral) {
+        owState.lastReport = report;
+        owState.history = [report, ...(Array.isArray(owState.history) ? owState.history : [])].slice(0, 10);
+      }
+      return { ok: true, report, overwatch: owState };
     } finally {
       this._bgSweepControllers.delete(ctrl);
       if (signal) signal.removeEventListener('abort', onAbort);

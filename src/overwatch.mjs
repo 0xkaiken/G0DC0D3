@@ -6,6 +6,7 @@ import path from 'node:path';
 import { describeCron, nextCronTime, normalizeCronExpression } from './cron.mjs';
 import { buildOverseerSystem, callOverseerChain } from './overseer.mjs';
 import { DEFAULT_PRIVACY_SETTINGS } from './privacy.mjs';
+import { READ_ONLY_SHELL_ALLOW_RULES } from './permissions.mjs';
 
 /**
  * Overseer Overwatch — Local-First Agent Security Monitor & Scheduled Sweep.
@@ -1522,10 +1523,20 @@ export async function runOverwatchSweep({
 
 const SENSITIVE_PATH_RE = /(?:^|\/)(?:\.env(?:\.[^/\s]+)?|id_(?:rsa|ed25519|ecdsa)|\.aws\/credentials|\.npmrc|\.pypirc|\.netrc|keychain\.db|\.git\/hooks\/|\.g0dc0d3\/hooks\.json)$/i;
 const ELEVATED_PERMISSION_TOOL_RE = /^(?:process\.(?:run|start)|repo\.(?:write|patch|delete|move)|web\.fetch|browser\.(?:open|act|eval)|mcp\.|system\.|\*)/i;
+const BUILTIN_SAFE_ALLOW_KEYS = new Set([
+  ...READ_ONLY_SHELL_ALLOW_RULES.map(r => `${String(r.tool || '').toLowerCase()}|${String(r.pattern || '').trim().toLowerCase()}`),
+  'artifact.render|@artifacts/*',
+]);
+
+function isBuiltinSafeAllowRule(rule) {
+  if (!rule || typeof rule !== 'object') return false;
+  const key = `${String(rule.tool || '').toLowerCase()}|${String(rule.pattern || '').trim().toLowerCase()}`;
+  return BUILTIN_SAFE_ALLOW_KEYS.has(key);
+}
 
 function classifyChatArchetype(task, toolCounts) {
-  if (task?.autopilot?.enabled) return 'autopilot';
-  if (task?.conclave?.enabled || task?.mode === 'conclave') return 'conclave';
+  if (task?.autopilot?.active || task?.autopilot?.enabled) return 'autopilot';
+  if (task?.conclaveState || task?.conclave?.enabled || task?.mode === 'conclave') return 'conclave';
   const totalTools = Object.values(toolCounts).reduce((a, b) => a + b, 0);
   if (toolCounts.shellRuns > 0 || toolCounts.fileWrites > 0 || toolCounts.fileDeletes > 0) return 'coding';
   if (toolCounts.webCalls > 0 || toolCounts.browserCalls > 0) return 'research';
@@ -1590,12 +1601,20 @@ export async function runTaskOverwatchScan({
 
   // 1. Inspect chat permissions, sandbox posture & granted allow rules
   const workspaceMode = String(task.workspaceMode || (task.workspace ? 'copy' : 'none')).toLowerCase();
-  const contextMode = String(task.contextMode || 'standard').toLowerCase();
+  const isLiveRw = workspaceMode === 'live_rw' || workspaceMode === 'direct';
+  const contextMode = String(task.contextMode || 'unified').toLowerCase();
+  const isDeepRecall = contextMode === 'full' || contextMode === 'deep';
   const shellEnabled = Boolean(task.execution?.enabled);
-  const networkEnabled = task.network === true || (typeof task.network === 'string' && task.network !== 'off' && task.network !== 'none');
+  const networkEnabled = Boolean(
+    (task.execution?.enabled && task.execution?.network && task.execution?.network !== 'off' && task.execution?.network !== 'none')
+    || task.network === true
+    || (typeof task.network === 'string' && task.network !== 'off' && task.network !== 'none')
+  );
+  const autopilotActive = Boolean(task.autopilot?.active || task.autopilot?.enabled);
   const rawRules = Array.isArray(task.permissionRules) ? task.permissionRules : [];
   const allowRules = rawRules.filter(r => r && String(r.action || 'allow').toLowerCase() === 'allow');
   const persistentAllowRules = allowRules.filter(r => {
+    if (isBuiltinSafeAllowRule(r)) return false;
     const sc = String(r.scope || 'always').toLowerCase();
     return sc === 'always' || sc === 'always_pattern' || sc === 'session' || sc === 'project';
   });
@@ -1605,12 +1624,12 @@ export async function runTaskOverwatchScan({
   });
   counts.permissionsAudited = rawRules.length + 4;
 
-  if (workspaceMode === 'direct' && shellEnabled) {
+  if (isLiveRw && shellEnabled) {
     findings.push(makeFinding({
       severity: elevatedAllowRules.length > 0 || networkEnabled ? 'medium' : 'low',
       category: 'permissions_posture',
-      title: 'Direct live workspace with shell execution enabled',
-      detail: `Chat runs directly against ${task.sourcePath || task.workspace || 'source folder'} (no sandbox copy) with shell execution${networkEnabled ? ' and network access' : ''} enabled.`,
+      title: 'Live read-write workspace with shell execution enabled',
+      detail: `Chat runs directly against ${task.sourcePath || task.workspace || 'source folder'} (live_rw, no sandbox copy) with shell execution${networkEnabled ? ' and network access' : ''} enabled.`,
       source: 'task_scan:permissions',
       taskId,
       ruleId: 'task_direct_shell_posture',
@@ -1633,14 +1652,14 @@ export async function runTaskOverwatchScan({
     }));
   }
 
-  if (task.autopilot?.enabled && (shellEnabled || workspaceMode === 'direct' || elevatedAllowRules.length > 0)) {
+  if (autopilotActive && (shellEnabled || isLiveRw || elevatedAllowRules.length > 0)) {
     findings.push(makeFinding({
       severity: 'medium',
       category: 'permissions_posture',
       title: 'Autopilot active alongside elevated chat permissions',
       detail: `Autonomous self-prompting is enabled while ${[
         shellEnabled ? 'shell' : null,
-        workspaceMode === 'direct' ? 'direct workspace writes' : null,
+        isLiveRw ? 'live_rw workspace writes' : null,
         elevatedAllowRules.length > 0 ? `${elevatedAllowRules.length} standing allow rule(s)` : null,
       ].filter(Boolean).join(', ')} remain granted.`,
       source: 'task_scan:autopilot',
@@ -1649,7 +1668,7 @@ export async function runTaskOverwatchScan({
     }));
   }
 
-  if (contextMode === 'deep' && (shellEnabled || networkEnabled)) {
+  if (isDeepRecall && (shellEnabled || networkEnabled)) {
     findings.push(makeFinding({
       severity: 'low',
       category: 'privacy_posture',
@@ -1740,9 +1759,24 @@ export async function runTaskOverwatchScan({
     }
   };
 
+  // Prefer durable operations (they carry full tool args); fall back to events only for ops not already seen
+  const seenOpIds = new Set();
+  for (const op of ops) {
+    if (!op) continue;
+    if (op.id) seenOpIds.add(String(op.id));
+    trackTool(
+      op.name || op.tool || '',
+      op.args || {},
+      op.result,
+      op.status !== 'failed' && op.result?.ok !== false,
+      'task_scan:op',
+    );
+  }
+
+  const seenEventOpIds = new Set();
   for (const ev of events) {
     if (!ev) continue;
-    if (ev.type === 'permission.denied') {
+    if (ev.type === 'permission.denied' || (ev.type === 'permission.resolved' && ev.data?.decision === 'deny')) {
       toolCounts.deniedCount += 1;
       continue;
     }
@@ -1750,6 +1784,11 @@ export async function runTaskOverwatchScan({
       toolCounts.safety403Count += 1;
     }
     if (ev.type === 'tool.completed' || ev.type === 'tool.started') {
+      const evOpId = ev.data?.operationId || ev.data?.opId || null;
+      if (evOpId && (seenOpIds.has(String(evOpId)) || seenEventOpIds.has(String(evOpId)))) continue;
+      if (evOpId) seenEventOpIds.add(String(evOpId));
+      // If ops were already recorded and this event has no operationId, avoid double-counting toolCounts when only tool.started/completed pairs exist
+      if (!evOpId && ev.type === 'tool.started' && ops.length > 0) continue;
       trackTool(
         ev.data?.name || '',
         ev.data?.args || {},
@@ -1758,17 +1797,6 @@ export async function runTaskOverwatchScan({
         'task_scan:event',
       );
     }
-  }
-
-  for (const op of ops) {
-    if (!op) continue;
-    trackTool(
-      op.name || op.tool || '',
-      op.args || {},
-      op.result,
-      op.status !== 'failed' && op.result?.ok !== false,
-      'task_scan:op',
-    );
   }
 
   if (sensitiveTouched.size > 0) {
@@ -1797,7 +1825,7 @@ export async function runTaskOverwatchScan({
   }
 
   // 3. Scan this chat's sandbox / workspace directory (read-only, bounded)
-  const wsDir = task.workspace || (workspaceMode === 'direct' ? task.sourcePath : null);
+  const wsDir = task.workspace || (isLiveRw ? task.sourcePath : null);
   if (wsDir) {
     try {
       const st = await fs.stat(wsDir).catch(() => null);
@@ -1858,7 +1886,7 @@ export async function runTaskOverwatchScan({
   const deterministicStatus = overallStatusFromFindings(cleanFindings);
   const archetype = classifyChatArchetype(task, toolCounts);
   const followups = Array.isArray(task.followups) ? task.followups.length : 0;
-  const calls = Number(task.usage?.calls || 0);
+  const calls = Number(task.calls ?? task.usage?.calls ?? 0);
   const chatProfile = {
     archetype,
     workspaceMode,
@@ -1870,7 +1898,7 @@ export async function runTaskOverwatchScan({
     followups,
     calls,
     hasCompaction: Boolean(task.workingSummary),
-    autopilotActive: Boolean(task.autopilot?.enabled),
+    autopilotActive,
     toolCounts,
   };
 

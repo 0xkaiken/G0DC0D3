@@ -495,7 +495,7 @@ export class RuntimeLifecycleMixin {
     }
     const task = this.getTask(id);
     if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot change context mode.');
-    const isRunning = this.active.has(id) || ['running', 'verifying', 'applying'].includes(task.status);
+    const isRunning = this.runs.has(id) || this.broker.locks.has(id) || ['running', 'recovering', 'verifying'].includes(task.status);
     const updated = this.store.updateTask(id, current => {
       current.contextMode = normalized;
       if (!isRunning) current.epoch += 1;

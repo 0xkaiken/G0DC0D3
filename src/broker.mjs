@@ -15,7 +15,6 @@ import {
   parseExtraDirRef,
   parseArtifactsRef,
   verifyDirectoryIdentity,
-  revalidateTaskSandboxRoots,
   classifyBoundaryError,
 } from './workspace-grants.mjs';
 import {

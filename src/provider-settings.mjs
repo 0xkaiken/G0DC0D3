@@ -90,10 +90,11 @@ export function nativeKeychain(executable, dataDir) {
             APPDATA: process.env.APPDATA || '',
           }
         : { G0D_DATA_DIR: path.resolve(dataDir) };
+      const vaultLabel = process.platform === 'win32' ? 'Windows Credential Vault' : 'macOS Keychain';
       const child = execFile(executable, ['--provider-keychain', operation, scope + '.' + provider], {
         env: childEnv, timeout: 120000, maxBuffer: 65536, encoding: 'utf8', windowsHide: true,
       }, (error, output) => {
-        if (error) reject(new Error('macOS Keychain could not ' + operation + ' this provider key. Open the native app and reconnect the provider if access was revoked.'));
+        if (error) reject(new Error(`${vaultLabel} could not ${operation} this provider key. Open the native app and reconnect the provider if access was revoked.`));
         else resolve(output);
       });
       child.stdin.on('error', () => {}); // The exit status reports a refused or interrupted operation.

@@ -563,26 +563,38 @@ function buildOverwatchAskPrompt({ report = null, finding = null, alert = null }
   }
   if (finding) {
     const ranWhen = report?.ranAt ? new Date(report.ranAt).toLocaleString() : 'recent sweep';
+    const isTaskScope = report?.scope === 'task';
     return [
-      `Overwatch Security Sweep (${ranWhen}) flagged this finding — please explain what it means, whether it looks like a real security risk or a benign false positive, and exact next steps:`,
+      isTaskScope
+        ? `Overwatch Per-Chat Recon ("${report.taskTitle || report.taskId || 'chat'}", ${ranWhen}) flagged this finding — please explain what it means, whether it looks like a real security risk or a benign developer artifact, and exact next steps:`
+        : `Overwatch Security Sweep (${ranWhen}) flagged this finding — please explain what it means, whether it looks like a real security risk or a benign false positive, and exact next steps:`,
       '',
       `- Severity: ${String(finding.severity || 'medium').toUpperCase()}`,
       `- Title: ${finding.title || 'Flagged finding'}`,
       finding.detail ? `- Detail: ${finding.detail}` : '',
       finding.path ? `- Path: ${finding.path}` : '',
-      report?.headline ? `- Sweep verdict: ${report.headline}` : '',
+      report?.headline ? `- Verdict: ${report.headline}` : '',
     ].filter(Boolean).join('\n');
   }
   if (report) {
     const ranWhen = report.ranAt ? new Date(report.ranAt).toLocaleString() : 'recent sweep';
     const findings = Array.isArray(report.findings) ? report.findings : [];
+    const isTaskScope = report.scope === 'task';
+    const cp = report.chatProfile;
+    const postureLine = isTaskScope && cp
+      ? `- Posture: ${cp.archetype || 'chat'} · workspace=${cp.workspaceMode || 'none'} · shell=${cp.shellEnabled ? 'on' : 'off'} · network=${cp.networkEnabled ? 'on' : 'off'} · context=${cp.contextMode || 'unified'}${cp.elevatedAllowRules ? ` · ${cp.elevatedAllowRules} standing allow rule(s)` : ''}`
+      : '';
     const lines = [
-      `Please review this Overwatch Security Sweep report (${ranWhen}) and give me a concise triage of what matters, what is benign, and any recommended fixes:`,
+      isTaskScope
+        ? `Please review this Overwatch Per-Chat Recon report for "${report.taskTitle || report.taskId || 'chat'}" (${ranWhen}) and give me a concise triage of what matters, what is benign, and any recommended fixes:`
+        : `Please review this Overwatch Security Sweep report (${ranWhen}) and give me a concise triage of what matters, what is benign, and any recommended fixes:`,
       '',
       `- Status: ${String(report.status || 'completed').toUpperCase()}`,
+      isTaskScope ? `- Chat: ${report.taskTitle || report.taskId || 'session'}` : '',
+      postureLine,
       `- Headline: ${report.headline || 'Security sweep completed'}`,
       report.summary ? `- Summary: ${report.summary}` : '',
-    ];
+    ].filter(Boolean);
     if (findings.length) {
       lines.push('', `Findings (${findings.length}):`);
       for (const f of findings.slice(0, 12)) {
@@ -629,6 +641,22 @@ function formatOverwatchReportSummaryLine(r) {
   const findingsCount = Array.isArray(r?.findings) ? r.findings.length : 0;
   const ranWhen = r?.ranAt ? new Date(r.ranAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
   return { badgeLabel, badgeClass, findingsCount, ranWhen };
+}
+function renderOverwatchChatPostureHtml(report) {
+  if (!report || report.scope !== 'task' || !report.chatProfile) return '';
+  const cp = report.chatProfile;
+  const ctxLabel = cp.contextMode === 'full' ? 'deep recall' : cp.contextMode === 'clean' ? 'clean slate' : (cp.contextMode || 'unified');
+  const pills = [
+    { text: cp.archetype || 'chat', elevated: Boolean(cp.autopilotActive) },
+    { text: `ws: ${cp.workspaceMode || 'none'}`, elevated: cp.workspaceMode === 'live_rw' || cp.workspaceMode === 'direct' },
+    { text: `shell: ${cp.shellEnabled ? 'on' : 'off'}`, elevated: Boolean(cp.shellEnabled) },
+    { text: `net: ${cp.networkEnabled ? 'on' : 'off'}`, elevated: Boolean(cp.networkEnabled) },
+    { text: `ctx: ${ctxLabel}`, elevated: cp.contextMode === 'full' && (cp.shellEnabled || cp.networkEnabled) },
+  ];
+  if (cp.elevatedAllowRules > 0) {
+    pills.push({ text: `${cp.elevatedAllowRules} allow rule${cp.elevatedAllowRules === 1 ? '' : 's'}`, elevated: true });
+  }
+  return `<div class="ow-posture-pills" aria-label="Chat permissions and sandbox posture">${pills.map(p => `<span class="ow-posture-pill${p.elevated ? ' is-elevated' : ''}">${escapeHTML(p.text)}</span>`).join('')}</div>`;
 }
 function renderOverwatchFindingsList(findings, reportIdx, { limit = 12 } = {}) {
   if (!Array.isArray(findings) || !findings.length) return '';
@@ -815,7 +843,11 @@ async function runOverwatchSweepAction({ openSettingsAfter = false } = {}) {
 
 async function runTaskOverwatchScanAction(taskId, { openPopover = true } = {}) {
   const cleanId = String(taskId || '').trim();
-  if (!cleanId || overwatchBusy) return;
+  if (!cleanId) return;
+  if (overwatchBusy) {
+    toast('An Overwatch scan is already running.');
+    return;
+  }
   overwatchBusy = true;
   renderOverseerSection();
   renderOverseerEdge();
@@ -841,7 +873,7 @@ async function runTaskOverwatchScanAction(taskId, { openPopover = true } = {}) {
     renderOverseerEdge();
   }
   if (ok && openPopover) {
-    toggleOverseerPopover(true);
+    toggleOverseerPopover(true, { skipReload: true });
   }
 }
 
@@ -1062,13 +1094,14 @@ function renderOverseerEdge() {
           <summary data-overwatch-mark-seen>
             <span class="ow-pop-report-left">
               <span class="${badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(badgeLabel)}</span>
-              ${isTaskScope ? `<span class="ow-new-pill" title="${escapeHTML(owLast.taskTitle || owLast.taskId || '')}">Chat</span>` : ''}
+              ${isTaskScope ? `<span class="ow-scope-pill" title="${escapeHTML(owLast.taskTitle || owLast.taskId || '')}">Chat</span>` : ''}
               ${owUnread ? '<span class="ow-new-pill">New</span>' : ''}
               <span class="ow-pop-headline" title="${escapeHTML(owLast.headline || 'Security sweep completed')}">${escapeHTML(owLast.headline || 'Security sweep completed')}</span>
             </span>
             <span class="ow-pop-time">${escapeHTML(ranWhen)}${findingsCount > 0 ? ` · ${findingsCount} flagged` : ''}</span>
           </summary>
           <div class="ow-pop-report-body">
+            ${renderOverwatchChatPostureHtml(owLast)}
             ${owLast.summary ? `<p class="overwatch-verdict-summary">${escapeHTML(owLast.summary)}</p>` : ''}
             <p class="overwatch-verdict-stats">${escapeHTML(stats)} · ${escapeHTML(String(owLast.durationMs || 0))}ms</p>
             ${actions.length ? `<ul class="overwatch-actions-list">${actions.map(a => `<li>${escapeHTML(a)}</li>`).join('')}</ul>` : ''}
@@ -1085,10 +1118,11 @@ function renderOverseerEdge() {
               const rFindings = Array.isArray(r.findings) ? r.findings : [];
               return `<details class="ow-history-item">
                 <summary>
-                  <span class="ow-pop-report-left"><span class="${info.badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(info.badgeLabel)}</span><span class="ow-pop-headline" title="${escapeHTML(r.headline || 'Sweep completed')}">${escapeHTML(r.headline || 'Sweep completed')}</span></span>
+                  <span class="ow-pop-report-left"><span class="${info.badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(info.badgeLabel)}</span>${r.scope === 'task' ? `<span class="ow-scope-pill" title="${escapeHTML(r.taskTitle || r.taskId || '')}">Chat</span>` : ''}<span class="ow-pop-headline" title="${escapeHTML(r.headline || 'Sweep completed')}">${escapeHTML(r.headline || 'Sweep completed')}</span></span>
                   <span class="ow-pop-time">${escapeHTML(info.ranWhen)}${info.findingsCount > 0 ? ` · ${info.findingsCount}` : ''}</span>
                 </summary>
                 <div class="ow-pop-report-body">
+                  ${renderOverwatchChatPostureHtml(r)}
                   ${r.summary ? `<p class="overwatch-verdict-summary">${escapeHTML(r.summary)}</p>` : ''}
                   ${renderOverwatchFindingsList(rFindings, idx, { limit: 6 })}
                   ${info.findingsCount > 0 ? `<div class="ow-pop-report-actions"><button type="button" class="button button-quiet svc-action-btn" data-overwatch-ask-report="${idx}">Ask model about run</button></div>` : ''}
@@ -1151,7 +1185,7 @@ function renderOverseerEdge() {
   }
 }
 
-function toggleOverseerPopover(force) {
+function toggleOverseerPopover(force, { skipReload = false } = {}) {
   const pop = $('#overseer-popover');
   const btn = $('#overseer-toggle');
   if (!pop) return;
@@ -1161,7 +1195,7 @@ function toggleOverseerPopover(force) {
   btn?.setAttribute('aria-expanded', String(open));
   if (open) {
     renderOverseerEdge();
-    void loadOverseer();
+    if (!skipReload) void loadOverseer();
   }
 }
 
@@ -1203,9 +1237,11 @@ function renderOverwatchPanelHtml() {
     const lastInfo = formatOverwatchReportSummaryLine(last);
     const c = last.counts || {};
     const isTaskScope = last.scope === 'task';
+    const rawTitle = String(last.taskTitle || last.taskId || 'session');
+    const shortTitle = rawTitle.length > 48 ? `${rawTitle.slice(0, 47)}…` : rawTitle;
     const stats = isTaskScope
       ? [
-          `chat: ${last.taskTitle || last.taskId || 'session'}`,
+          `chat: ${shortTitle}`,
           `${c.eventsAudited || 0} events`,
           `${c.operationsAudited || 0} ops`,
           `${c.filesScanned || 0} files`,
@@ -1231,12 +1267,14 @@ function renderOverwatchPanelHtml() {
     reportHtml = `<div class="overwatch-verdict ${tone}" role="status">
       <div class="overwatch-verdict-head">
         <span class="${lastInfo.badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(lastInfo.badgeLabel)}</span>
+        ${isTaskScope ? `<span class="ow-scope-pill" title="${escapeHTML(rawTitle)}">Chat</span>` : ''}
         <strong>${escapeHTML(last.headline || 'Security sweep completed')}</strong>
         <span class="overwatch-verdict-time">${escapeHTML(ranWhen)}${last.overseerReview?.providerId ? ` · Triaged by ${escapeHTML(last.overseerReview.providerId)}` : ''}</span>
         ${findings.length > 0 ? '<button type="button" class="button button-secondary svc-action-btn" data-overwatch-ask-report="0">Ask model</button>' : ''}
       </div>
+      ${renderOverwatchChatPostureHtml(last)}
       <p class="overwatch-verdict-summary">${escapeHTML(last.summary || '')}</p>
-      <p class="overwatch-verdict-stats">${escapeHTML(stats)} · ${escapeHTML(String(last.durationMs || 0))}ms</p>
+      <p class="overwatch-verdict-stats" title="${isTaskScope ? escapeHTML(rawTitle) : ''}">${escapeHTML(stats)} · ${escapeHTML(String(last.durationMs || 0))}ms</p>
       ${actionsHtml}${findingsHtml}
     </div>`;
   }
