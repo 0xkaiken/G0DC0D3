@@ -1691,7 +1691,7 @@ async function startConversation(raw, message = raw.trim()) {
           contextMode: draftContextMode,
           planMode: draftPlanMode,
           policy: RecoveryUI.policy(null),
-          execution: { enabled: Boolean(state.executionAvailable && preferences.executionEnabled === true), network: false, timeoutMs: 30000 },
+          execution: { enabled: Boolean(state.executionAvailable && preferences.executionEnabled !== false), network: false, timeoutMs: 30000 },
           checks: [],
           ...(composerAttachments.length ? { attachments: composerAttachments.slice(0, 4) } : {}),
         }),
@@ -1716,6 +1716,12 @@ async function startConversation(raw, message = raw.trim()) {
     if (attached && attached.mode === 'worktree') {
       try {
         await api(`/api/conversations/${encodeURIComponent(task.id)}/repository`, { method: 'POST', body: JSON.stringify({ repository: attached.path }) });
+        if (state.executionAvailable && preferences.executionEnabled !== false) {
+          await api(`/api/tasks/${encodeURIComponent(task.id)}/execution`, {
+            method: 'PATCH',
+            body: JSON.stringify({ enabled: true, network: false, timeoutMs: 30000 }),
+          }).catch(() => {});
+        }
         recordRecentProject(attached.path, 'worktree');
       } catch (wtErr) {
         toast(`Chat started — worktree note: ${wtErr.message}`);

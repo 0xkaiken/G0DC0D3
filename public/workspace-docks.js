@@ -2710,7 +2710,10 @@ function openCreate(fixtureId, options = {}) {
   window.G0DDictation?.flushAndStop?.();
   captureComposerDraft();
   $('#create-form').reset();
-  try { const preferences = JSON.parse(localStorage.getItem('g0dc0d3.defaults') || '{}'); $('#create-persona').value = preferences.persona || 'plinian'; } catch {}
+  let createPrefs = {};
+  try { createPrefs = JSON.parse(localStorage.getItem('g0dc0d3.defaults') || '{}'); $('#create-persona').value = createPrefs.persona || 'plinian'; } catch {}
+  if ($('#create-execution')) $('#create-execution').checked = Boolean(state.executionAvailable && createPrefs.executionEnabled !== false);
+  if ($('#create-network')) $('#create-network').checked = false;
   $('#create-mode').value = RecoveryUI.policy(null).mode;
   $('#create-return').value = RecoveryUI.policy(null).returnToPrimary ? 'yes' : 'no';
   createSource = 'fixture';
