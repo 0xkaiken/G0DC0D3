@@ -2629,7 +2629,8 @@ export class HttpProvider {
     try {
       rawCont = await readBoundedTextResponse(response, 8 * 1024 * 1024, 'Continuation response');
     } catch (err) {
-      if (signal?.aborted && signal.reason?.name !== 'TimeoutError') {
+      const isSignalTimeout = signal?.reason?.name === 'TimeoutError' || signal?.reason?.code === 'PROVIDER_TIMEOUT' || signal?.reason?.code === 'ETIMEDOUT';
+      if (signal?.aborted && !isSignalTimeout) {
         return { type: 'error', code: 'cancelled', message: 'Continuation cancelled.', retryable: false };
       }
       const isTimeout = err?.name === 'TimeoutError' || err?.code === 23 || err?.code === 'ABORT_ERR';

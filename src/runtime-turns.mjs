@@ -490,11 +490,12 @@ export class RuntimeTurnsMixin {
         break;
       }
       if (turnError && provider.directChat) {
-        const timeout = turnError.name === 'TimeoutError' || turnError.code === 'PROVIDER_TIMEOUT' || turnError.code === 'STREAM_IDLE_TIMEOUT';
+        const normalized = normalizeProviderErrorIncident(turnError, { durationMs: turnDurationMs });
+        const timeout = normalized.code === 'PROVIDER_TIMEOUT' || turnError.code === 'STREAM_IDLE_TIMEOUT';
         response = {
           type: 'error',
-          ...normalizeProviderErrorIncident(turnError, { durationMs: turnDurationMs }),
-          code: timeout ? 'PROVIDER_TIMEOUT' : (turnError.code || 'PROVIDER_ERROR'),
+          ...normalized,
+          code: timeout ? 'PROVIDER_TIMEOUT' : normalized.code,
           message: timeout ? 'The Venice request timed out.' : (turnError.message || 'The Venice connection ended before a complete response arrived.'),
         };
       } else if (turnError) {
@@ -1243,6 +1244,7 @@ export class RuntimeTurnsMixin {
               }
               failure = result.error;
               softBatchErrorsOnly = false;
+              closeTrailingBatchCalls('SKIPPED_AFTER_ABORT', 'Skipped trailing call because an earlier call in this batch failed.');
               break;
             }
             trackResult(call, result);
@@ -1255,11 +1257,12 @@ export class RuntimeTurnsMixin {
               if (!this._current(id, epoch, controller.signal)) break;
               failure = { code: hookCause.code || 'HOOK_ERROR', message: hookCause.message };
               softBatchErrorsOnly = false;
+              closeTrailingBatchCalls('SKIPPED_AFTER_ABORT', 'Skipped trailing call because a PostToolUse hook failed.');
               break;
             }
           } catch (cause) {
             if (!this._current(id, epoch, controller.signal)) break;
-            const errCode = cause.code || 'TOOL_ERROR';
+            const errCode = typeof cause?.code === 'string' && cause.code ? cause.code : 'TOOL_ERROR';
             const existingOp = typeof call?.id === 'string' && call.id ? this.store.getOperation(`${id}:${call.id}`) : null;
             if (!existingOp) {
               this._recordInterceptedToolError(id, call, epoch, errCode, cause.message);
@@ -1278,6 +1281,7 @@ export class RuntimeTurnsMixin {
             }
             failure = { code: errCode, message: cause.message };
             softBatchErrorsOnly = false;
+            closeTrailingBatchCalls('SKIPPED_AFTER_ABORT', 'Skipped trailing call because an earlier call in this batch threw an error.');
             break;
           }
         }

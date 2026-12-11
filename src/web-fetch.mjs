@@ -177,7 +177,7 @@ function decompressResponseBuffer(buf, contentEncoding = '') {
   if (!mode) return buf;
   const opts = { maxOutputLength: MAX_DECOMPRESSED_BYTES };
   try {
-    if (mode === 'br') return zlib.brotliDecompressSync(buf, opts);
+    if (mode === 'br') return zlib.brotliDecompressSync(buf, { ...opts, finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH });
     if (mode === 'gzip') return zlib.gunzipSync(buf, { ...opts, finishFlush: zlib.constants.Z_SYNC_FLUSH });
     if (mode === 'deflate') {
       try { return zlib.inflateSync(buf, { ...opts, finishFlush: zlib.constants.Z_SYNC_FLUSH }); }
@@ -383,11 +383,11 @@ export async function safeWebFetch({ url, maxChars = DEFAULT_MAX_CHARS } = {}, {
       continue;
     }
     const contentType = String(respHeaders.get('content-type') || 'text/plain').toLowerCase();
-    const contentEncoding = respHeaders.get('content-encoding') || '';
-    const decodedBuf = decompressResponseBuffer(buf, contentEncoding);
     if (isBinaryContentType(contentType)) {
       throw fault('WEB_FETCH_ERROR', `Unsupported binary content-type (${contentType.split(';')[0].trim()}) at ${currentUrl.hostname}.`);
     }
+    const contentEncoding = respHeaders.get('content-encoding') || '';
+    const decodedBuf = decompressResponseBuffer(buf, contentEncoding);
     if (decodedBuf.includes(0)) {
       throw fault('WEB_FETCH_ERROR', `Response from ${currentUrl.hostname} contains binary NUL bytes and cannot be read as text.`);
     }
