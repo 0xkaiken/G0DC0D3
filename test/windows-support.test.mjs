@@ -255,8 +255,15 @@ test('Windows AppContainer blocks .git/.g0dc0d3/sibling/network and allows read-
   assert.equal(wRes.stdout, 'WIN-NATIVE');
 
   // Verify ProcessDaemonPool runs and cleans up on Windows with loopback allowed
-  await writeFile(path.join(ws, 'daemon.cjs'), `const server = require('node:http').createServer((_req, res) => res.end('sandbox-daemon'));
-server.listen(0, '127.0.0.1', () => console.log('DAEMON_READY:' + server.address().port));`);
+  await writeFile(path.join(ws, 'daemon.cjs'), [
+    "const http = require('node:http');",
+    "const server = http.createServer((_req, res) => res.end('sandbox-daemon'));",
+    "server.listen(0, '127.0.0.1', () => {",
+    "  const port = server.address().port;",
+    "  console.log('DAEMON_READY:' + port);",
+    `  fetch(${JSON.stringify(url)}, { signal: AbortSignal.timeout(3000) }).then(r => r.text()).then(t => console.log('HOST_LOOPBACK:' + t)).catch(e => console.error('HOST_LOOPBACK_ERR:' + e.message));`,
+    "});",
+  ].join('\n'));
   const daemonTask = { id: 'task-win-daemon', workspace: ws, execution: { enabled: true, network: false } };
   const started = await pool.start(
     daemonTask,
@@ -267,15 +274,15 @@ server.listen(0, '127.0.0.1', () => console.log('DAEMON_READY:' + server.address
   assert.ok(started.processId);
   let logs = pool.logs('task-win-daemon', { processId: started.processId });
   const daemonDeadline = Date.now() + 12000;
-  while (Date.now() < daemonDeadline && !/DAEMON_READY/.test(logs.stdout || '')) {
+  while (Date.now() < daemonDeadline && (!/DAEMON_READY:(\d+)/.test(logs.stdout || '') || !/HOST_LOOPBACK:pong/.test(logs.stdout || ''))) {
     await new Promise(r => setTimeout(r, 100));
     logs = pool.logs('task-win-daemon', { processId: started.processId });
   }
   assert.equal(logs.ok, true);
   const daemonPort = /DAEMON_READY:(\d+)/.exec(logs.stdout)?.[1];
   assert.ok(daemonPort, `expected a live loopback listener (running=${logs.running}, exit=${logs.exitCode}, stdout=${JSON.stringify(logs.stdout)}, stderr=${JSON.stringify(logs.stderr)})`);
-  const response = await fetch(`http://127.0.0.1:${daemonPort}`, { signal: AbortSignal.timeout(3000) });
-  assert.equal(await response.text(), 'sandbox-daemon');
+  assert.match(logs.stdout, /HOST_LOOPBACK:pong/, `expected AppContainer loopback exemption to reach host loopback (stdout=${JSON.stringify(logs.stdout)}, stderr=${JSON.stringify(logs.stderr)})`);
+  assert.equal(hits, 1);
   const stopped = await pool.stop('task-win-daemon', { processId: started.processId });
   assert.equal(stopped.stopped, true);
 

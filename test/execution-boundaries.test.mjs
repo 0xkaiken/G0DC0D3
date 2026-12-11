@@ -103,7 +103,7 @@ test('MCP honors read-only workspaces and cancellation waits for process exit', 
   const stopped = await fs.readFile(path.join(workspace, 'ticks.txt'), 'utf8');
   await delay(200);
   assert.equal(await fs.readFile(path.join(workspace, 'ticks.txt'), 'utf8'), stopped, 'No writes continue after cancellation resolves');
-  const incomplete = await probeMcpServer(server, 600, { task });
+  const incomplete = await probeMcpServer(server, process.platform === 'win32' ? 3000 : 600, { task });
   assert.equal(incomplete.ok, false, 'An initialize response alone is not successful tool discovery');
   assert.match(incomplete.error, /tools\/list/);
 });
