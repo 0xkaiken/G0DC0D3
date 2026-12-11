@@ -877,10 +877,10 @@ export async function runCommand(task, args = {}, options = {}) {
  * executable, sandbox arguments, private environment or network policy.
  * @param {any} task
  * @param {{command?: string, cwd?: string, timeoutMs?: number}} [args]
- * @param {{signal?: AbortSignal, input?: string, onOutput?: Function, extraEnv?: Record<string, string>, maxTimeoutOverrideMs?: number, privacy?: any, readFiles?: string[], processEnv?: Record<string, string>, allowLoopback?: boolean, authenticateGh?: boolean, readOnly?: boolean}} [options]
+ * @param {{signal?: AbortSignal, input?: string, onOutput?: Function, extraEnv?: Record<string, string>, maxTimeoutOverrideMs?: number, privacy?: any, readFiles?: string[], processEnv?: Record<string, string>, allowLoopback?: boolean, authenticateGh?: boolean, readOnly?: boolean, directExe?: string | null, directArgs?: string[] | null}} [options]
  * @param {(executable: string, args: string[], options: any) => Promise<any>} [run]
  */
-export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = {}, { signal, input, onOutput, extraEnv = null, maxTimeoutOverrideMs = null, privacy = null, readFiles = [], processEnv = null, allowLoopback = false, authenticateGh = true, readOnly = false } = {}, run = spawnBounded) {
+export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = {}, { signal, input, onOutput, extraEnv = null, maxTimeoutOverrideMs = null, privacy = null, readFiles = [], processEnv = null, allowLoopback = false, authenticateGh = true, readOnly = false, directExe = null, directArgs = null } = {}, run = spawnBounded) {
   const effectiveMaxTimeoutMs = Number.isInteger(maxTimeoutOverrideMs) && maxTimeoutOverrideMs >= RUNNER_LIMITS.maxTimeoutMs && maxTimeoutOverrideMs <= 3_600_000
     ? maxTimeoutOverrideMs
     : RUNNER_LIMITS.maxTimeoutMs;
@@ -1173,12 +1173,23 @@ export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = 
       }
 
       if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
+      const resolvedDirectExe = directExe
+        ? ((directExe === process.execPath || /^(?:node(?:\.exe)?)$/i.test(path.basename(directExe)))
+            ? staged.nodeFile
+            : directExe)
+        : null;
       const winCommand = authenticatedGh
         ? command
         : command.replace(/\bnode(?:\.exe)?\s+--test\b(?!\s+--(?:experimental-)?test-isolation)/g, '$& --experimental-test-isolation=none');
+      const winStdinMode = run !== spawnBounded
+        ? 'pipe-cancel-on-eof'
+        : (input !== undefined ? 'pipe' : 'cancel-on-eof');
       const runManifest = buildWindowsSandboxManifest({
-        ...(authenticatedGh ? { exe: authenticatedGh.binary, args: authenticatedGh.args } :
-          { exe: comspec, rawCommandLine: `"${comspec}" /d /s /c "${winCommand}"` }),
+        ...(authenticatedGh
+          ? { exe: authenticatedGh.binary, args: authenticatedGh.args }
+          : resolvedDirectExe
+            ? { exe: resolvedDirectExe, args: Array.isArray(directArgs) ? directArgs : [] }
+            : { exe: comspec, rawCommandLine: `"${comspec}" /d /s /c "${winCommand}"` }),
         cwd: directory,
         workspace: root,
         workspaceReadOnly,
@@ -1198,7 +1209,7 @@ export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = 
         timeoutMs: effectiveRunTimeout,
         allowChildProcesses: !authenticatedGh,
         roFiles: [...runtime.runtimeFiles, ...extraReadOnlyFiles, ...(authenticatedGh ? [authenticatedGh.binary] : [])],
-        stdinMode: input !== undefined ? 'pipe' : 'cancel-on-eof',
+        stdinMode: winStdinMode,
       });
       const runManifestDir = path.join(scratch, 'run-manifest');
       await checkWindowsPrivatePath(runManifestDir, { directory: true });

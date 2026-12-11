@@ -220,6 +220,7 @@ async function killChildGroup(child) {
       finish();
     }, 1000);
     child.once('close', finish);
+    try { child.stdin?.end?.(); } catch {}
     kill('SIGTERM');
   });
 }
@@ -255,7 +256,7 @@ async function withMcpProcess(server, { task = null, writablePaths = [], privacy
     return await withTaskProcess(
       { ...task, execution: { ...task.execution, enabled: true } },
       { command: 'exec ' + [server.command, ...args].map(shellQuote).join(' '), timeoutMs: Math.max(1000, Math.min(60000, timeoutMs)) },
-      { privacy, signal, readFiles, processEnv: server.env || {}, authenticateGh: false, readOnly },
+      { privacy, signal, readFiles, processEnv: server.env || {}, authenticateGh: false, readOnly, directExe: server.command, directArgs: args },
       run,
     );
   } finally {

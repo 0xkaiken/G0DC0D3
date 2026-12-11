@@ -21,7 +21,7 @@ async function target(root, relative) {
 }
 async function verifyHash(filename, expected) {
   if (expected === undefined) return;
-  const handle = await fs.open(filename, constants.O_RDONLY | constants.O_NOFOLLOW).catch(e => { if (e.code !== 'ENOENT') throw e; return null; });
+  const handle = await fs.open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW || 0)).catch(e => { if (e.code !== 'ENOENT') throw e; return null; });
   let hash = null;
   if (handle) {
     try {
@@ -45,7 +45,10 @@ try {
   const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   if (!['write', 'delete', 'move'].includes(input.op)) fail('INVALID_TOOL', 'Unsupported file effect.');
   const root = await fs.realpath(input.root);
-  if (root !== input.root || root !== process.cwd()) fail('WORKSPACE_CHANGED', 'File root changed.');
+  const samePath = (a, b) => process.platform === 'win32'
+    ? String(a || '').toLowerCase() === String(b || '').toLowerCase()
+    : a === b;
+  if (!samePath(root, input.root) || !samePath(root, process.cwd())) fail('WORKSPACE_CHANGED', 'File root changed.');
   const filename = await target(root, input.path);
   await verifyHash(filename, input.expectedHash);
   if (input.op === 'write') {
@@ -53,7 +56,11 @@ try {
     temporary = path.join(path.dirname(filename), `.g0d-write-${randomUUID()}`);
     const mode = Number.isInteger(input.mode) ? input.mode & 0o777 : 0o644;
     const handle = await fs.open(temporary, 'wx', mode);
-    try { await handle.writeFile(Buffer.from(input.data, 'base64')); await handle.chmod(mode); await handle.sync(); }
+    try {
+      await handle.writeFile(Buffer.from(input.data, 'base64'));
+      if (process.platform !== 'win32') await handle.chmod(mode);
+      await handle.sync();
+    }
     finally { await handle.close(); }
     await target(root, input.path);
     await verifyHash(filename, input.expectedHash);

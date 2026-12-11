@@ -32,7 +32,7 @@ export async function applyFileEffect(scope, effect, { signal } = {}) {
     : `exec ${shellQuote(process.execPath)} ${shellQuote(worker)}`;
   const result = await withTaskProcess(task,
     { command: workerCommand, timeoutMs: 30000 },
-    { signal, input: JSON.stringify({ ...effect, root, path: scope.relPath }), readFiles: [worker], authenticateGh: false });
+    { signal, input: JSON.stringify({ ...effect, root, path: scope.relPath }), readFiles: [worker], authenticateGh: false, directExe: process.execPath, directArgs: [worker] });
   // A killed worker may have completed the rename. Let the operation journal
   // record uncertainty rather than automatically retrying a possible effect.
   if (result.cancelled || result.timedOut || result.exitCode !== 0 || result.truncated) {
