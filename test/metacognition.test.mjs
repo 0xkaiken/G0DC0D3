@@ -232,7 +232,16 @@ test('End-to-end Ultra-Plinian Auto-Forge HTTP API, Arena Judge rubric propagati
       expression: `(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); return true; })()`
     });
     await pool.act('mc-ui', { action: 'click', selector: '#settings-open', waitMs: 700 }, { privacy: { localOnly: false } });
-    await pool.act('mc-ui', { action: 'wait', selector: '#settings-dialog[open] #settings-tab-autonomy', waitMs: 15000 });
+    // Retry opening settings if an async onboarding dialog intercepted the first click on slower runners
+    const settingsOpen = (await pool.evaluate('mc-ui', {
+      expression: `Boolean(document.querySelector('#settings-dialog[open]'))`
+    })).result === 'true';
+    if (!settingsOpen) {
+      await pool.evaluate('mc-ui', {
+        expression: `(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); document.querySelector('#settings-open')?.click(); return true; })()`
+      });
+    }
+    await pool.act('mc-ui', { action: 'wait', selector: '#settings-dialog[open] #settings-tab-autonomy', waitMs: 8000 });
     await pool.act('mc-ui', { action: 'click', selector: '#settings-tab-autonomy', waitMs: 400 }, { privacy: { localOnly: false } });
     await pool.act('mc-ui', { action: 'wait', selector: '[data-router-metacog].active', waitMs: 15000 });
     const uiCheck = JSON.parse((await pool.evaluate('mc-ui', {

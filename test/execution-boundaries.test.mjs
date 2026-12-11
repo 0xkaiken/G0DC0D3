@@ -12,7 +12,7 @@ import { waitFor } from './helpers/wait-for.mjs';
 
 async function fixture(t) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-boundary-')));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const workspace = path.join(root, 'workspace');
   await fs.mkdir(workspace);
   const outside = path.join(root, 'outside.txt');

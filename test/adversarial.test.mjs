@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { adversarialCases } from '../bench/cases.mjs';
 
-test('adversarial harness suite passes all cases', { concurrency: 3 }, async t => {
+test('adversarial harness suite passes all cases', { concurrency: process.platform === 'win32' ? 2 : 3 }, async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'g0dc0d3-adversarial-test-'));
   try {
     await Promise.all(adversarialCases.map(definition =>

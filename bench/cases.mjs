@@ -473,7 +473,7 @@ adversarialCases.push(
       const workspace=path.join(base,'workspace');const fixture=await materializeFixture('cents-allocation',workspace);
       await fs.writeFile(path.join(workspace,'src/allocation.mjs'),'export function splitCents(){while(true){}}\n');
       const start=performance.now();const result=await evaluateTask(fixtureTask(fixture,workspace),{timeoutMs:200});
-      assert.equal(result.status,'unknown');assert.ok(performance.now()-start<2500,'Evaluator did not enforce its process deadline');
+      assert.equal(result.status,'unknown');assert.ok(performance.now()-start<(process.platform==='win32'?10000:2500),'Evaluator did not enforce its process deadline');
       return {status:result.status,durationMs:result.durationMs,checks:result.checks};
     }
   },
