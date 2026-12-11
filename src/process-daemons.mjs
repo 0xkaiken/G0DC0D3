@@ -102,7 +102,14 @@ export class ProcessDaemonPool {
     let readyResolve, readyReject;
     const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
     const completion = withTaskProcess(task, { command, cwd }, { signal, privacy, allowLoopback: true, authenticateGh: false }, (executable, args, options) => new Promise((resolve, reject) => {
-      const proc = spawn(executable, args, { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      const isWin = process.platform === 'win32';
+      const proc = spawn(executable, args, {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: [isWin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        detached: !isWin,
+        windowsHide: true,
+      });
       proc.once('error', reject);
       proc.once('close', () => resolve({}));
       readyResolve(proc);
@@ -151,7 +158,7 @@ export class ProcessDaemonPool {
       record.exitCode = code;
       record.signal = sig || null;
       if (record.ttlTimer) { clearTimeout(record.ttlTimer); record.ttlTimer = null; }
-      if (Number.isInteger(record.pid)) {
+      if (Number.isInteger(record.pid) && process.platform !== 'win32') {
         try { process.kill(-record.pid, 'SIGKILL'); } catch {}
       }
     });
@@ -256,7 +263,10 @@ export class ProcessDaemonPool {
     if (Number.isInteger(record.pid) && record.running) {
       let groupAlive = true;
       if (groupAlive) {
-        try { process.kill(-record.pid, 'SIGTERM'); } catch {}
+        try { record.child.stdin?.end?.(); } catch {}
+        if (process.platform !== 'win32') {
+          try { process.kill(-record.pid, 'SIGTERM'); } catch {}
+        }
         await new Promise(resolve => {
           let settled = false;
           const finish = () => {
@@ -269,12 +279,16 @@ export class ProcessDaemonPool {
           const onExit = () => {
             clearTimeout(t);
             setTimeout(() => {
-              try { process.kill(-record.pid, 'SIGKILL'); } catch {}
+              if (process.platform !== 'win32') {
+                try { process.kill(-record.pid, 'SIGKILL'); } catch {}
+              }
               finish();
             }, 60);
           };
           const t = setTimeout(() => {
-            try { process.kill(-record.pid, 'SIGKILL'); } catch {}
+            if (process.platform !== 'win32') {
+              try { process.kill(-record.pid, 'SIGKILL'); } catch {}
+            }
             try { record.child.kill('SIGKILL'); } catch {}
             finish();
           }, 500);

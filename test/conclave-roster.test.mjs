@@ -113,6 +113,13 @@ test('Conclave Roster API CRUD, live stats preview, custom agent.spawn hydration
 
     // 4. Headless Chromium UI check: Roster lens, Radar canvases, Harness click -> Builder, Save, Squad Deploy, 0 inline style=, 0 JS errors
     await pool.open('roster-ui', { url: root + '/', viewport: { width: 1440, height: 900 }, waitMs: 1000 }, { privacy: { localOnly: false } });
+    for (let i = 0; i < 60; i++) {
+      const ready = await pool.evaluate('roster-ui', {
+        expression: `Boolean(window.G0DApp && !refreshing && document.querySelector('#connection.online'))`
+      });
+      if (ready.result === 'true') break;
+      await new Promise(r => setTimeout(r, 150));
+    }
     await pool.evaluate('roster-ui', {
       expression: `window.__RE=[]; window.addEventListener('error', e => window.__RE.push(e.message)); true;`
     });
@@ -120,7 +127,10 @@ test('Conclave Roster API CRUD, live stats preview, custom agent.spawn hydration
       expression: `document.querySelectorAll('dialog[open]').forEach(d => d.close()); true;`
     });
     await pool.act('roster-ui', { action: 'wait', selector: '#conclave-toggle-btn', waitMs: 1500 }, { privacy: { localOnly: false } });
-
+    // Re-dismiss any setup/welcome dialog that opened asynchronously during boot
+    await pool.evaluate('roster-ui', {
+      expression: `document.querySelectorAll('dialog[open]').forEach(d => d.close()); true;`
+    });
     await pool.act('roster-ui', { action: 'click', selector: '#conclave-toggle-btn', waitMs: 300 }, { privacy: { localOnly: false } });
     await pool.act('roster-ui', { action: 'click', selector: '[data-conclave-lens="roster"]', waitMs: 450 }, { privacy: { localOnly: false } });
     const rosterDeadline = Date.now() + 6000;

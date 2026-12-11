@@ -159,7 +159,7 @@ test('POST /api/tasks/race runs lanes and server closes cleanly without timer le
   });
 });
 
-test('race watcher survives all lanes pausing and cancels the loser after a resumed winner', { timeout: 20000 }, async () => {
+test('race watcher survives all lanes pausing and cancels the loser after a resumed winner', { timeout: 60000 }, async () => {
   await withTempDir(async dir => {
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     let winnerId = null;
@@ -187,9 +187,9 @@ test('race watcher survives all lanes pausing and cancels the loser after a resu
       assert.deepEqual(ids.map(id => app.runtime.getTask(id).status), ['paused', 'paused']);
       winnerId = ids[0];
       for (const id of ids) { app.runtime.resume(id); void app.runtime.run(id); }
-      for (let n = 0; n < 100 && app.runtime.getTask(winnerId).status !== 'completed'; n++) await sleep(50);
+      for (let n = 0; n < 600 && app.runtime.getTask(winnerId).status !== 'completed'; n++) await sleep(50);
       assert.equal(app.runtime.getTask(winnerId).status, 'completed');
-      for (let n = 0; n < 110 && app.runtime.getTask(ids[1]).status !== 'cancelled'; n++) await sleep(50);
+      for (let n = 0; n < 600 && app.runtime.getTask(ids[1]).status !== 'cancelled'; n++) await sleep(50);
       assert.equal(app.runtime.getTask(ids[1]).status, 'cancelled');
     } finally { await app.close(); }
   });

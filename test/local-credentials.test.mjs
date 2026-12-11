@@ -23,7 +23,9 @@ test('local keys use the existing credential store, restore and delete without p
   assert.equal(registered.entry.credentialStorage, 'keychain');
   const raw = await fs.readFile(f.filename, 'utf8');
   assert.doesNotMatch(raw, /SYNTHETIC_LOCAL_KEY|"apiKey"/);
-  assert.equal((await fs.stat(f.filename)).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') {
+    assert.equal((await fs.stat(f.filename)).mode & 0o777, 0o600);
+  }
   const saved = JSON.parse(raw).providers[0];
   assert.match(saved.credentialRef, /^local_[0-9a-f]{32}$/);
   const restored = await createLocalProviderManager({ dataDir: f.dataDir, providers: new Map(), keychain: f.keychain });

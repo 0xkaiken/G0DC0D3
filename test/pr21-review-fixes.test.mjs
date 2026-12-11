@@ -779,7 +779,7 @@ rl.on('line', async (line) => {
     assert.equal(parsed.readBack, 'written-in-airgap');
     assert.equal(parsed.netBlocked, true);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 

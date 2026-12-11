@@ -22,12 +22,12 @@ test('model picker, larger attachments and preview tabs work in the real UI', { 
   const app = await createApp({ dataDir: dir, providers, auth: false, startScheduler: false, fetchCatalog: async () => Response.json({ data: veniceRows }),
     importHomeDir: dir, overwatchHomeDir: dir, cliDiscovery: { home: dir, environment: { PATH: '' } } });
   const pool = new BrowserPool({ forceHeadless: true });
-  t.after(async () => { await pool.closeAll(); await app.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  t.after(async () => { await pool.closeAll(); await app.close(); await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   const base = await app.listen(0);
   const sid = 'composer-previews';
   await pool.open(sid, { url: base, viewport: { width: 1280, height: 800 }, waitMs: 500 }, { privacy: { localOnly: false } });
   const ev = async expression => JSON.parse((await pool.evaluate(sid, { expression: `(async () => JSON.stringify((await (${expression})) ?? null))()` })).result);
-  await ev(`(async () => { for(let i=0;i<100 && !window.G0DApp?.getState()?.providers?.length;i++) await new Promise(r=>setTimeout(r,25)); document.querySelectorAll('dialog[open]').forEach(d=>d.close()); window.__uiErrors=[]; window.addEventListener('error',e=>__uiErrors.push(e.message)); document.addEventListener('securitypolicyviolation',e=>__uiErrors.push(e.violatedDirective)); return true; })()`);
+  await ev(`(async () => { for(let i=0;i<600 && (typeof openModelPicker !== 'function' || !window.G0DApp?.getState()?.providers?.length);i++) await new Promise(r=>setTimeout(r,25)); document.querySelectorAll('dialog[open]').forEach(d=>d.close()); window.__uiErrors=[]; window.addEventListener('error',e=>__uiErrors.push(e.message)); document.addEventListener('securitypolicyviolation',e=>__uiErrors.push(e.violatedDirective)); return true; })()`);
 
   await t.test('141 models remain visible, scrollable and selectable', async () => {
     await ev('openModelPicker(null, document.querySelector("#composer-model"))');

@@ -161,27 +161,38 @@ test('Conclave Centaur E2E: parsed <decision_fork> surfaces in Your Calls, human
 
     // Verify in real headless Chromium that the parsed fork renders in Your Calls inside Chamber
     await pool.open(sid, { url: `${root}/`, viewport: { width: 1440, height: 880 }, waitMs: 1100 }, { privacy: { localOnly: false } });
+    for (let i = 0; i < 60; i++) {
+      const ready = await pool.evaluate(sid, {
+        expression: `Boolean(window.G0DApp && !refreshing && document.querySelector('#connection.online'))`,
+      });
+      if (ready.result === 'true') break;
+      await new Promise(r => setTimeout(r, 150));
+    }
     await pool.evaluate(sid, { expression: `document.querySelectorAll('dialog[open]').forEach(d => d.close()); window.openTaskFromLoops?.(${JSON.stringify(task.id)}); true;` });
     await new Promise(r => setTimeout(r, 350));
     await pool.evaluate(sid, { expression: `document.getElementById('conclave-toggle-btn')?.click(); true;` });
     await new Promise(r => setTimeout(r, 300));
     await pool.evaluate(sid, { expression: `document.getElementById('conclave-tab-chamber')?.click(); true;` });
-    await new Promise(r => setTimeout(r, 350));
 
-    const uiCheck = JSON.parse((await pool.evaluate(sid, {
-      expression: `(() => ({
-        queueText: document.querySelector('#conclave-view-chamber .chamber-queue-col')?.textContent || '',
-        artifactText: document.querySelector('#conclave-view-chamber .chamber-artifact-col')?.textContent || '',
-        sovereignActive: document.querySelector('#conclave-view-chamber [data-chamber-autonomy="sovereign"]')?.classList.contains('active'),
-      }))()`,
-    })).result);
+    let uiCheck = { queueText: '', artifactText: '', sovereignActive: false };
+    for (let i = 0; i < 50; i++) {
+      uiCheck = JSON.parse((await pool.evaluate(sid, {
+        expression: `(() => ({
+          queueText: document.querySelector('#conclave-view-chamber .chamber-queue-col')?.textContent || '',
+          artifactText: document.querySelector('#conclave-view-chamber .chamber-artifact-col')?.textContent || '',
+          sovereignActive: document.querySelector('#conclave-view-chamber [data-chamber-autonomy="sovereign"]')?.classList.contains('active'),
+        }))()`,
+      })).result);
+      if (uiCheck.queueText.includes('Offline conflict policy')) break;
+      await new Promise(r => setTimeout(r, 150));
+    }
     assert.ok(uiCheck.queueText.includes('Offline conflict policy'), `Expected parsed fork in Your Calls UI, got: ${uiCheck.queueText}`);
     assert.equal(uiCheck.artifactText.includes('<decision_fork'), false, 'Raw XML must not leak into Living Document UI');
     assert.equal(uiCheck.sovereignActive, true, 'Persisted sovereign autonomy must reflect in UI');
   } finally {
     await pool.closeAll();
     await app.close();
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 

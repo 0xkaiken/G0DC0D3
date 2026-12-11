@@ -7,9 +7,9 @@ import { createMcpRegistry } from '../src/mcp-credentials.mjs';
 import { redactMcpServerForApi, probeMcpServer } from '../src/mcp-registry.mjs';
 import { createApp } from '../src/server.mjs';
 
-async function fixture(t) {
+async function fixture(t, { cleanup = true } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-mcp-credentials-'));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  if (cleanup) t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const records = new Map();
   const vault = { read: async k => records.get(k), write: async (k, v) => { records.set(k, structuredClone(v)); }, delete: async k => { records.delete(k); } };
   return { dir, vault, records, file: path.join(dir, 'mcp-servers.json') };
@@ -86,11 +86,14 @@ test('credential references are bound to configuration, and concurrent changes p
 });
 
 test('HTTP settings and runtime share session credentials and clear them during Burn Bag', async t => {
-  const { dir, file } = await fixture(t);
+  const { dir, file } = await fixture(t, { cleanup: false });
   const home = path.join(dir, 'fixture-home'); await fs.mkdir(home);
   const app = await createApp({ dataDir: dir, providers: new Map(), auth: false, startScheduler: false,
     importHomeDir: home, overwatchHomeDir: home, cliDiscovery: { environment: { PATH: '' }, home } });
-  t.after(() => app.close());
+  t.after(async () => {
+    await app.close();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   const base = await app.listen(0);
   const response = await fetch(`${base}/api/mcp/servers`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-g0d-request': '1' }, body: JSON.stringify(input) });
   assert.equal(response.status, 201);

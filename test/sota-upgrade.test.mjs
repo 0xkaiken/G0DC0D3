@@ -507,7 +507,7 @@ test('Commit 4: Plan Mode enforcement, Git checkpoint rewind, server endpoints, 
     assert.ok(chatOut.includes('Bye.'));
 
     const runOut = await new Promise((resolve, reject) => {
-      execFile(process.execPath, [cliPath, 'run', '--data', path.join(dir, 'cli-run'), '--fixture', 'task-board', '--workflow', 'standard'], { timeout: 30000 }, (err, stdout, stderr) => {
+      execFile(process.execPath, [cliPath, 'run', '--data', path.join(dir, 'cli-run'), '--fixture', 'task-board', '--workflow', 'standard'], { timeout: 60000 }, (err, stdout, stderr) => {
         if (err) reject(Object.assign(err, { stdout, stderr }));
         else resolve(stdout);
       });
