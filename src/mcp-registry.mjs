@@ -154,19 +154,24 @@ export const ALLOWED_COMMANDS = new Set(['npx', 'uvx', 'node', 'python', 'python
 const BLOCKED_MCP_ENV_KEYS = new Set(['PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'NODE_OPTIONS', 'PYTHONSTARTUP', 'PYTHONPATH', 'IFS']);
 const MAX_MCP_STDOUT_BUF = 256 * 1024;
 
+function normalizeMcpCommandBase(command) {
+  const base = path.basename(String(command || '').trim());
+  return process.platform === 'win32' ? base.replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase() : base;
+}
+
 function isAllowedMcpCommand(command) {
   const cmd = String(command || '').trim();
   if (!cmd || /[\r\n\0]/.test(cmd)) return false;
   if (cmd === process.execPath) return true;
   if (cmd.includes('/') || cmd.includes('\\')) return false;
-  return ALLOWED_COMMANDS.has(cmd);
+  return ALLOWED_COMMANDS.has(normalizeMcpCommandBase(cmd));
 }
 
 /** @param {McpServerConfig} server */
 export function isMcpServerLocalOnlySafe(server) {
   const cmd = String(server?.command || '').trim();
   if (!isAllowedMcpCommand(cmd)) return false;
-  const baseCmd = path.basename(cmd);
+  const baseCmd = normalizeMcpCommandBase(cmd);
   if (baseCmd !== 'node' && baseCmd !== 'python' && baseCmd !== 'python3') return false;
   const catalogMatch = MCP_CATALOG.find(c => c.id === server?.name);
   if (catalogMatch) return catalogMatch.localOnlySafe === true;
@@ -493,7 +498,7 @@ export async function deleteMcpServer(dataDir, rawName, registry = null) {
  * @returns {Promise<{ ok: boolean, serverInfo: any, toolCount: number, tools: string[], toolSchemas: Array<{ name: string, description: string, inputSchema: any }>, error?: string }>}
  */
 export async function probeMcpServer(server, timeoutMs = 15000, { privacy = null, task = null, signal = null } = {}) {
-  const baseCmd = path.basename(String(server?.command || ''));
+  const baseCmd = normalizeMcpCommandBase(server?.command);
   if (!baseCmd || !ALLOWED_COMMANDS.has(baseCmd)) {
     return { ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: `Unsupported probe command "${baseCmd || server?.command}".` };
   }
@@ -618,7 +623,7 @@ export async function probeMcpServer(server, timeoutMs = 15000, { privacy = null
  * @returns {Promise<{ ok: boolean, content?: string, isError?: boolean, truncated?: boolean, error?: { code: string, message: string } }>}
  */
 export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeoutMs = 15000, signal = null, privacy = null, writablePaths = [], task = null } = {}) {
-  const baseCmd = path.basename(String(server?.command || ''));
+  const baseCmd = normalizeMcpCommandBase(server?.command);
   if (!baseCmd || !ALLOWED_COMMANDS.has(baseCmd)) {
     return { ok: false, error: { code: 'MCP_INVALID_COMMAND', message: `Unsupported MCP command "${baseCmd || server?.command}".` } };
   }

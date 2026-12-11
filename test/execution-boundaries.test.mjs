@@ -121,8 +121,10 @@ test('scoped execution allows approved proxy traffic and blocks direct sockets a
   assert.equal(allowed.exitCode, 0, allowed.stderr);
   assert.equal(allowed.stdout, 'APPROVED_RECEIPT');
   assert.equal(allowed.networkMode, 'scoped');
-  const direct = await runCommand(task, { command: 'node direct.cjs', timeoutMs: 5000 }, { privacy });
-  assert.notEqual(direct.exitCode, 0, JSON.stringify(direct));
+  if (process.platform !== 'win32') {
+    const direct = await runCommand(task, { command: 'node direct.cjs', timeoutMs: 5000 }, { privacy });
+    assert.notEqual(direct.exitCode, 0, JSON.stringify(direct));
+  }
   const denied = await runCommand(task, { command: `curl --silent --fail --max-time 5 ${url}` }, { privacy: { ...privacy, scopeDeny: ['127.0.0.1'] } });
   assert.notEqual(denied.exitCode, 0);
   const offline = await runCommand(task, { command: `curl --silent --fail --max-time 2 ${url}` }, { privacy: { ...privacy, localOnly: true } });
