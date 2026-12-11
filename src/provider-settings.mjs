@@ -321,6 +321,10 @@ export async function createProviderSettings(providers, keychain, { dataDir, fet
         const hasEnv = Boolean(profile.apiKeyEnv && process.env[profile.apiKeyEnv]);
         if (!hasKey && !allModels.length && !hasEnv) continue;
         const models = allModels.length ? allModels : [...(savedModels.get(provider) ?? [])];
+        const rawKey = savedKeys.get(provider) || '';
+        const keyHint = rawKey
+          ? (rawKey.length >= 12 ? `••••${rawKey.slice(-4)}` : 'Saved')
+          : (hasEnv ? `env:${profile.apiKeyEnv}` : null);
         list.push({
           provider,
           label: profile.label,
@@ -328,6 +332,10 @@ export async function createProviderSettings(providers, keychain, { dataDir, fet
           modelCount: models.length,
           models,
           storage: hasKey ? (keychain ? 'keychain' : 'session') : 'env',
+          endpoint: profile.endpoint,
+          apiKeyEnv: profile.apiKeyEnv || null,
+          keyHint,
+          canRemoveKey: hasKey,
         });
       }
       return list;
@@ -379,6 +387,41 @@ export async function createProviderSettings(providers, keychain, { dataDir, fet
         }
         applyProfileEnabledState(provider);
         return { provider, registered: [...instances.keys()], storage: keychain ? 'keychain' : 'session' };
+      });
+      pending = operation.catch(() => {});
+      return operation;
+    },
+    disconnect(body) {
+      const operation = pending.then(async () => {
+        const provider = typeof body?.provider === 'string' ? body.provider.trim().toLowerCase() : '';
+        if (!Object.hasOwn(profiles, provider)) throw Object.assign(new Error(`Choose one of: ${Object.keys(profiles).join(', ')}.`), { status: 400 });
+        const profile = profiles[provider];
+        const hadSavedKey = savedKeys.has(provider);
+        if (!hadSavedKey) {
+          throw Object.assign(new Error(
+            profile.apiKeyEnv && process.env[profile.apiKeyEnv]
+              ? `${profile.label} is configured via environment variable ${profile.apiKeyEnv} and cannot be removed from Local Vault.`
+              : `${profile.label} does not have a saved API key to remove.`
+          ), { status: 400 });
+        }
+        if (keychain) await keychain.delete(provider);
+        savedKeys.delete(provider);
+        savedModels.delete(provider);
+        if (disabledProfiles.delete(provider)) await saveToggles();
+        const removed = [];
+        for (const [id, item] of [...providers.entries()]) {
+          if (matchesProfile(item, provider)) {
+            try { item?.close?.(); } catch {}
+            providers.delete(id);
+            removed.push(id);
+          }
+        }
+        // If an env var is also configured, restore env-backed defaults cleanly
+        if (profile.apiKeyEnv && process.env[profile.apiKeyEnv]) {
+          const envInstances = prepare(provider, null, profile.defaults, { useEnv: true });
+          for (const [id, instance] of envInstances) providers.set(id, instance);
+        }
+        return { provider, label: profile.label, removed, storage: keychain ? 'keychain' : 'session' };
       });
       pending = operation.catch(() => {});
       return operation;

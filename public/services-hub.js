@@ -75,11 +75,16 @@ function renderDirectProviderCatalogs() {
 }
 
 let apiToggleBusy = null;
+let expandedApiProvider = null;
+let apiKeyUpdateBusy = null;
 
 function renderApiToggles() {
   const section = $('#api-toggles-section');
   if (!section) return;
   const profiles = Array.isArray(state.connectedApiProviders) ? state.connectedApiProviders : [];
+  if (expandedApiProvider && !profiles.some(p => p.provider === expandedApiProvider)) {
+    expandedApiProvider = null;
+  }
   const liveCliAll = liveProviders().filter(p => ['codex', 'claude', 'antigravity-cli', 'gemini-cli', 'copilot-cli', 'grok-cli'].includes(p.kind));
   const cliGrouped = new Map();
   for (const p of liveCliAll) {
@@ -102,7 +107,10 @@ function renderApiToggles() {
   const activeCount = activeApiCount + liveCli.length + (liveLocal.length ? 1 : 0);
   const apiRows = profiles.map(p => {
     const enabled = p.enabled !== false;
-    const busy = apiToggleBusy === p.provider;
+    const busy = apiToggleBusy === p.provider || apiKeyUpdateBusy === p.provider;
+    const isExpanded = expandedApiProvider === p.provider;
+    const provEsc = escapeHTML(p.provider);
+    const labelEsc = escapeHTML(p.label || humanize(p.provider));
     const count = Number(p.modelCount ?? p.models?.length ?? 0);
     const directCat = directCatalogs[p.provider];
     const catalogNote = p.provider === 'openrouter' && enabled && openrouterCatalog.models.length > count
@@ -113,18 +121,40 @@ function renderApiToggles() {
           ? `${veniceCatalog.models.length} catalog`
           : `${count} ${count === 1 ? 'model' : 'models'}`;
     const storageLabel = p.storage === 'keychain' ? 'Local Vault' : p.storage === 'env' ? 'Env' : 'Session';
+    const keyBadge = p.keyHint ? ` · ${p.keyHint}` : '';
     const meta = enabled
-      ? `${catalogNote} · ${storageLabel}`
+      ? `${catalogNote} · ${storageLabel}${keyBadge}`
       : `Paused (${count} ${count === 1 ? 'model' : 'models'} hidden · key kept in ${storageLabel.toLowerCase()})`;
-    return `<div class="api-toggle-row ${enabled ? '' : 'is-disabled'}">
-      <div class="api-toggle-info">
-        <span class="api-toggle-title"><span class="svc-dot ${enabled ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span>${modelBrandSvg({ id: `${p.provider}:`, label: p.label || p.provider }, 13)}<span>${escapeHTML(p.label || humanize(p.provider))}</span></span>
-        <span class="api-toggle-meta">${escapeHTML(meta)}</span>
+    const canRefreshCatalog = enabled && (p.provider === 'openrouter' || p.provider === 'venice' || Object.hasOwn(directCatalogs, p.provider));
+    const drawerHtml = isExpanded ? `<div class="api-provider-drawer" data-api-provider-drawer="${provEsc}">
+      <div class="api-provider-meta-row">
+        ${p.endpoint ? `<span class="api-provider-meta-chip" title="${escapeHTML(p.endpoint)}">${escapeHTML(p.endpoint.replace(/^https?:\/\//, ''))}</span>` : ''}
+        <span class="api-provider-meta-chip">${escapeHTML(storageLabel)}${p.keyHint ? ` · ${escapeHTML(p.keyHint)}` : ''}</span>
       </div>
-      <button type="button" class="api-switch" role="switch" aria-checked="${enabled ? 'true' : 'false'}" data-toggle-api-provider="${escapeHTML(p.provider)}" data-toggle-enabled="${enabled ? 'false' : 'true'}" ${busy ? 'disabled' : ''}>
-        <span class="api-switch-track" aria-hidden="true"><span class="api-switch-thumb"></span></span>
-        <span>${busy ? 'Saving…' : enabled ? 'Active' : 'Disabled'}</span>
-      </button>
+      <form class="api-provider-key-form" data-update-api-key-form="${provEsc}">
+        <input type="password" class="api-provider-key-input" placeholder="Paste new ${labelEsc} API key to rotate…" autocomplete="off" spellcheck="false" maxlength="512" aria-label="New ${labelEsc} API key" ${busy ? 'disabled' : ''}>
+        <button type="submit" class="button button-secondary svc-action-btn" ${busy ? 'disabled' : ''}>${apiKeyUpdateBusy === p.provider ? 'Updating…' : 'Update key'}</button>
+      </form>
+      <div class="api-provider-drawer-actions">
+        ${canRefreshCatalog ? `<button type="button" class="button button-quiet svc-action-btn" data-refresh-api-catalog="${provEsc}" ${busy ? 'disabled' : ''}>Refresh catalog</button>` : ''}
+        ${p.canRemoveKey ? `<button type="button" class="button button-quiet svc-action-btn api-provider-remove-btn" data-remove-api-key="${provEsc}" ${busy ? 'disabled' : ''}>Remove saved key</button>` : `<span class="field-help api-provider-env-note">Configured via ${escapeHTML(p.apiKeyEnv || 'environment')}. Paste a key above to override in Local Vault.</span>`}
+      </div>
+    </div>` : '';
+    return `<div class="api-toggle-card ${enabled ? '' : 'is-disabled'}${isExpanded ? ' is-expanded' : ''}">
+      <div class="api-toggle-row ${enabled ? '' : 'is-disabled'}">
+        <div class="api-toggle-info">
+          <span class="api-toggle-title"><span class="svc-dot ${enabled ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span>${modelBrandSvg({ id: `${p.provider}:`, label: p.label || p.provider }, 13)}<span>${labelEsc}</span></span>
+          <span class="api-toggle-meta">${escapeHTML(meta)}</span>
+        </div>
+        <div class="api-toggle-controls">
+          <button type="button" class="button button-quiet svc-action-btn api-provider-settings-btn" data-expand-api-provider="${provEsc}" aria-expanded="${isExpanded ? 'true' : 'false'}" title="Update API key or manage ${labelEsc} settings">${isExpanded ? 'Close' : 'Settings'}</button>
+          <button type="button" class="api-switch" role="switch" aria-checked="${enabled ? 'true' : 'false'}" data-toggle-api-provider="${provEsc}" data-toggle-enabled="${enabled ? 'false' : 'true'}" ${busy ? 'disabled' : ''}>
+            <span class="api-switch-track" aria-hidden="true"><span class="api-switch-thumb"></span></span>
+            <span>${apiToggleBusy === p.provider ? 'Saving…' : enabled ? 'Active' : 'Disabled'}</span>
+          </button>
+        </div>
+      </div>
+      ${drawerHtml}
     </div>`;
   });
   const cliRows = liveCli.map(p => `<div class="api-toggle-row">
@@ -193,6 +223,94 @@ async function toggleApiProvider(provider, enabled) {
     toast(error.message);
   } finally {
     apiToggleBusy = null;
+    renderApiToggles();
+    renderServicesHub();
+  }
+}
+
+async function updateApiProviderKey(provider, key) {
+  const cleanProvider = String(provider || '').trim().toLowerCase();
+  const cleanKey = String(key || '').trim();
+  if (!cleanProvider || apiKeyUpdateBusy) return;
+  if (!cleanKey) {
+    toast('Paste a new API key first.');
+    return;
+  }
+  apiKeyUpdateBusy = cleanProvider;
+  renderApiToggles();
+  try {
+    const res = await api('/api/providers/key', {
+      method: 'POST',
+      body: JSON.stringify({ provider: cleanProvider, key: cleanKey }),
+    });
+    if (Array.isArray(res.connectedApiProviders)) state.connectedApiProviders = res.connectedApiProviders;
+    if (cleanProvider === 'openrouter') await loadOpenRouterCatalog(true);
+    else if (cleanProvider === 'venice') await loadVeniceCatalog(true);
+    else if (Object.hasOwn(directCatalogs, cleanProvider)) await loadDirectProviderCatalog(cleanProvider, true);
+    await refresh();
+    renderComposer();
+    if ($('#settings-dialog')?.open) {
+      await Promise.all([loadServices(true), loadModelGroups(selectedModelSort)]);
+      renderModelSettings();
+    }
+    if ($('#model-picker')?.open) renderModelPicker();
+    const label = state.connectedApiProviders.find(p => p.provider === cleanProvider)?.label || humanize(cleanProvider);
+    const msg = `Updated ${label} API key (${res.storage === 'keychain' ? 'saved to Local Vault' : 'session only'}).`;
+    setModelFeedback(msg);
+    toast(msg);
+  } catch (error) {
+    setModelFeedback(error.message || 'Could not update API key.', true);
+    toast(error.message || 'Could not update API key.');
+  } finally {
+    apiKeyUpdateBusy = null;
+    renderApiToggles();
+    renderServicesHub();
+  }
+}
+
+async function removeApiProviderKey(provider) {
+  const cleanProvider = String(provider || '').trim().toLowerCase();
+  if (!cleanProvider || apiKeyUpdateBusy) return;
+  const profile = state.connectedApiProviders.find(p => p.provider === cleanProvider);
+  const label = profile?.label || humanize(cleanProvider);
+  if (!window.confirm(`Remove the saved ${label} API key from Local Vault?`)) return;
+  apiKeyUpdateBusy = cleanProvider;
+  renderApiToggles();
+  try {
+    const res = await api('/api/providers/key', {
+      method: 'DELETE',
+      body: JSON.stringify({ provider: cleanProvider }),
+    });
+    if (Array.isArray(res.connectedApiProviders)) state.connectedApiProviders = res.connectedApiProviders;
+    if ('openrouterConnectionId' in res) state.openrouterConnectionId = res.openrouterConnectionId;
+    if ('veniceConnectionId' in res) state.veniceConnectionId = res.veniceConnectionId;
+    if (cleanProvider === 'openrouter') openrouterCatalog = { connected: false, models: [], registered: [], warning: '' };
+    else if (cleanProvider === 'venice') veniceCatalog = { connected: false, models: [], warning: '' };
+    else if (Object.hasOwn(directCatalogs, cleanProvider)) directCatalogs[cleanProvider] = { connected: false, models: [], registered: [], warning: '' };
+    if (expandedApiProvider === cleanProvider) expandedApiProvider = null;
+    await refresh();
+    if (preferredProvider && !state.providers.some(p => p.id === preferredProvider && p.available !== false)) {
+      const nextActive = state.providers.find(p => p.available !== false && p.kind !== 'scripted');
+      preferredProvider = nextActive?.id || '';
+      try {
+        if (preferredProvider) localStorage.setItem('g0dc0d3.preferredProvider', preferredProvider);
+        else localStorage.removeItem('g0dc0d3.preferredProvider');
+      } catch {}
+    }
+    renderComposer();
+    if ($('#settings-dialog')?.open) {
+      await Promise.all([loadServices(true), loadModelGroups(selectedModelSort)]);
+      renderModelSettings();
+    }
+    if ($('#model-picker')?.open) renderModelPicker();
+    const msg = `Removed saved ${label} API key.`;
+    setModelFeedback(msg);
+    toast(msg);
+  } catch (error) {
+    setModelFeedback(error.message || 'Could not remove API key.', true);
+    toast(error.message || 'Could not remove API key.');
+  } finally {
+    apiKeyUpdateBusy = null;
     renderApiToggles();
     renderServicesHub();
   }
