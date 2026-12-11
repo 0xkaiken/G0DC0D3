@@ -283,3 +283,61 @@ test('updates: UpdateManager downloads, SHA-256 verifies, rejects tampered paylo
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('Windows update opener invokes explorer.exe with verbatim /select,"<path>" so paths with spaces/Unicode work', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-upd-win-'));
+  try {
+    const payload = Buffer.from('synthetic-windows-zip-payload-v041');
+    const goodHash = createHash('sha256').update(payload).digest('hex');
+    const checksumText = `${goodHash}  G0DM0D3-0.4.1-windows-x64.zip\n`;
+
+    const mockFetch = async (url) => {
+      const s = String(url);
+      if (s.includes('/releases/latest')) {
+        return new Response(JSON.stringify({
+          tag_name: 'v0.4.1',
+          name: 'v0.4.1',
+          draft: false,
+          prerelease: false,
+          html_url: 'https://github.com/elder-plinius/G0DC0D3/releases/tag/v0.4.1',
+          assets: [
+            { name: 'G0DM0D3-0.4.1-windows-x64.zip', browser_download_url: 'https://github.com/elder-plinius/G0DC0D3/releases/download/v0.4.1/G0DM0D3-0.4.1-windows-x64.zip', size: payload.length },
+            { name: 'SHA256SUMS.txt', browser_download_url: 'https://github.com/elder-plinius/G0DC0D3/releases/download/v0.4.1/SHA256SUMS.txt', size: checksumText.length },
+          ],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (s.endsWith('SHA256SUMS.txt')) return new Response(checksumText, { status: 200 });
+      return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } });
+    };
+
+    let spawnCall = null;
+    const mgr = createUpdateManager({
+      dataDir: dir,
+      currentVersion: '0.4.0',
+      platform: 'win32',
+      arch: 'x64',
+      fetchImpl: mockFetch,
+      initialDelayMs: 0,
+      env: {},
+      spawnImpl: (program, args, opts) => {
+        spawnCall = { program, args, opts };
+        return { on() {}, unref() {} };
+      },
+    });
+    await mgr.start();
+    await mgr.check({ manual: true });
+    await mgr.download();
+    const installed = await mgr.install();
+    try {
+      assert.equal(installed.mode, 'open_installer');
+      assert.equal(spawnCall?.program, 'explorer.exe');
+      assert.deepEqual(spawnCall?.args, [`/select,"${installed.stagedPath}"`]);
+      assert.equal(spawnCall?.opts?.windowsVerbatimArguments, true);
+    } finally {
+      await fs.rm(path.dirname(installed.stagedPath), { recursive: true, force: true });
+      mgr.close();
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { findChromiumBinary } from '../src/browser-env.mjs';
 import { renderWindowsTaskXml } from '../src/cron.mjs';
@@ -14,12 +18,17 @@ import { isProtectedDirectoryPath } from '../src/workspace-grants.mjs';
 import {
   buildWindowsSandboxManifest,
   buildWindowsWorkerManifest,
+  ensureWinSandboxHelper,
   isPathWithin,
+  killProcessTree,
   pathsEqual,
   resolveGitBinary,
   resolveSpawnTarget,
+  verifyPrebuiltSandboxStamp,
   windowsProtectedSubtrees,
 } from '../src/win-native.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const onlyWindows = { skip: process.platform !== 'win32' && 'Windows-only native integration test' };
 
@@ -291,4 +300,152 @@ test('Windows AppContainer blocks .git/.g0dc0d3/sibling/network and allows read-
   if (chrome) {
     assert.match(chrome, /\.(exe)$/i);
   }
+});
+
+test('verifyPrebuiltSandboxStamp validates matching source+binary hashes and rejects stale or tampered files', async t => {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'g0d-win-stamp-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const fakeExe = path.join(dir, 'g0d-win-sandbox.exe');
+  const binBytes = Buffer.from('synthetic-sandbox-binary-v1');
+  const srcSha = createHash('sha256').update('synthetic-sandbox-source-v1').digest('hex');
+  const binSha = createHash('sha256').update(binBytes).digest('hex');
+  await writeFile(fakeExe, binBytes);
+
+  assert.equal(await verifyPrebuiltSandboxStamp(fakeExe, srcSha), false, 'missing stamp must be rejected');
+
+  await writeFile(`${fakeExe}.sha256`, JSON.stringify({ sourceSha256: srcSha, binarySha256: binSha }));
+  assert.equal(await verifyPrebuiltSandboxStamp(fakeExe, srcSha), true, 'matching source+binary stamp must pass');
+
+  const otherSrcSha = createHash('sha256').update('synthetic-sandbox-source-v2').digest('hex');
+  assert.equal(await verifyPrebuiltSandboxStamp(fakeExe, otherSrcSha), false, 'stale source hash must be rejected');
+
+  await writeFile(fakeExe, Buffer.from('tampered-binary-bytes'));
+  assert.equal(await verifyPrebuiltSandboxStamp(fakeExe, srcSha), false, 'tampered binary must be rejected');
+
+  await writeFile(`${fakeExe}.sha256`, 'not-json');
+  assert.equal(await verifyPrebuiltSandboxStamp(fakeExe, srcSha), false, 'malformed stamp must fail closed');
+});
+
+test('Windows build scripts and package.json stay compatible with stock Windows PowerShell 5.1 and .NET 8+ SDKs', async () => {
+  const pkg = JSON.parse(await readFile(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  assert.match(pkg.scripts['desktop:build:win'], /^powershell\b/i);
+  assert.match(pkg.scripts['package:windows'], /^powershell\b/i);
+
+  const buildPs1 = await readFile(path.join(REPO_ROOT, 'scripts', 'build-windows.ps1'), 'utf8');
+  const packagePs1 = await readFile(path.join(REPO_ROOT, 'scripts', 'package-windows.ps1'), 'utf8');
+  assert.doesNotMatch(buildPs1, /-Encoding\s+utf8NoBOM/i, 'build-windows.ps1 must not use PS7-only utf8NoBOM');
+  assert.doesNotMatch(packagePs1, /-Encoding\s+utf8NoBOM/i, 'package-windows.ps1 must not use PS7-only utf8NoBOM');
+  assert.match(buildPs1, /Write-Utf8NoBom/);
+  assert.match(packagePs1, /Write-Utf8NoBom\s+\$PkgPath/, 'runtime/package.json must be written without UTF-8 BOM');
+  assert.match(buildPs1, /G0DM0D3StandaloneLauncher\.cs/);
+
+  const standaloneCs = await readFile(path.join(REPO_ROOT, 'native', 'windows', 'G0DM0D3StandaloneLauncher.cs'), 'utf8');
+  assert.doesNotMatch(standaloneCs, /\bselfExe\b/, 'standalone launcher must not reference removed selfExe identifier');
+});
+
+test('Windows overlapping AppContainer sandboxes keep protected overrides, placeholders, and Low label alive until last sandbox exits', onlyWindows, async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'g0d-win-concurrent-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const ws = path.join(root, 'ws');
+  await mkdir(path.join(ws, '.git'), { recursive: true });
+  await mkdir(path.join(ws, '.claude'), { recursive: true });
+  await writeFile(path.join(ws, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  await writeFile(path.join(ws, '.claude', 'settings.json'), '{"ok":true}\n');
+  // Deliberately do NOT create ws/.g0dc0d3 so the first sandbox creates a placeholder.
+
+  // Sandbox A (creator) signals readiness, waits for Sandbox B to start, then exits FIRST.
+  await writeFile(path.join(ws, 'sandbox-a.cjs'), [
+    "const fs = require('node:fs');",
+    "fs.writeFileSync('a-started.flag', '1');",
+    "const deadline = Date.now() + 12000;",
+    "const timer = setInterval(() => {",
+    "  if (fs.existsSync('b-started.flag') || Date.now() > deadline) {",
+    "    clearInterval(timer);",
+    "    if (!fs.existsSync('b-started.flag')) { console.error('B never started'); process.exit(1); }",
+    "    console.log('A_EXITING_FIRST');",
+    "  }",
+    "}, 50);",
+  ].join('\n'));
+
+  // Sandbox B waits for A to start, announces itself, then waits for host to confirm A exited
+  // before verifying .git/.g0dc0d3/.claude protections AND workspace writeability still hold!
+  await writeFile(path.join(ws, 'sandbox-b.cjs'), [
+    "const fs = require('node:fs'), assert = require('node:assert/strict');",
+    "const denied = e => ['EPERM', 'EACCES', 'ENOENT'].includes(e.code);",
+    "fs.writeFileSync('b-started.flag', '1');",
+    "const deadline = Date.now() + 15000;",
+    "const timer = setInterval(() => {",
+    "  if (fs.existsSync('a-exited.flag') || Date.now() > deadline) {",
+    "    clearInterval(timer);",
+    "    if (!fs.existsSync('a-exited.flag')) { console.error('A never exited'); process.exit(1); }",
+    "    assert.throws(() => fs.readFileSync('.git/HEAD'), denied);",
+    "    assert.throws(() => fs.writeFileSync('.git/HEAD', 'pwn'), denied);",
+    "    assert.throws(() => fs.writeFileSync('.g0dc0d3/pwn.txt', 'pwn'), denied);",
+    "    assert.equal(JSON.parse(fs.readFileSync('.claude/settings.json', 'utf8')).ok, true);",
+    "    assert.throws(() => fs.writeFileSync('.claude/pwn.txt', 'pwn'), denied);",
+    "    fs.writeFileSync('after-a-exited.txt', 'still-writable');",
+    "    console.log('B_VERIFIED_AFTER_A');",
+    "  }",
+    "}, 50);",
+  ].join('\n'));
+
+  const runA = runCommand(
+    { workspace: ws, execution: { enabled: true, network: false, timeoutMs: 20000 } },
+    { command: 'node sandbox-a.cjs' }
+  );
+
+  // Wait for Sandbox A to be live inside AppContainer before starting Sandbox B
+  const startDeadline = Date.now() + 10000;
+  while (Date.now() < startDeadline && !existsSync(path.join(ws, 'a-started.flag'))) {
+    await new Promise(r => setTimeout(r, 50));
+  }
+  assert.equal(existsSync(path.join(ws, 'a-started.flag')), true, 'Sandbox A should start first');
+
+  const runB = runCommand(
+    { workspace: ws, execution: { enabled: true, network: false, timeoutMs: 20000 } },
+    { command: 'node sandbox-b.cjs' }
+  );
+
+  const resA = await runA;
+  assert.equal(resA.exitCode, 0, resA.stderr);
+  assert.match(resA.stdout, /A_EXITING_FIRST/);
+
+  // Placeholder .g0dc0d3 must STILL exist while Sandbox B is running!
+  assert.equal(existsSync(path.join(ws, '.g0dc0d3')), true, 'placeholder must remain while concurrent Sandbox B runs');
+  await writeFile(path.join(ws, 'a-exited.flag'), '1');
+
+  const resB = await runB;
+  assert.equal(resB.exitCode, 0, resB.stderr);
+  assert.match(resB.stdout, /B_VERIFIED_AFTER_A/);
+  assert.equal(await readFile(path.join(ws, 'after-a-exited.txt'), 'utf8'), 'still-writable');
+
+  // Once the last sandbox (B) exits, the placeholder created by A must be cleanly removed.
+  assert.equal(existsSync(path.join(ws, '.g0dc0d3')), false, 'placeholder must be deleted after last concurrent sandbox exits');
+
+  // Verify prebuilt helper reuse via matching .sha256 stamp if built in native/windows/bin
+  const prebuiltExe = path.join(REPO_ROOT, 'native', 'windows', 'bin', 'g0d-win-sandbox.exe');
+  if (existsSync(`${prebuiltExe}.sha256`)) {
+    const resolvedHelper = await ensureWinSandboxHelper();
+    assert.equal(pathsEqual(resolvedHelper, prebuiltExe), true, `expected prebuilt helper reuse, got ${resolvedHelper}`);
+  }
+});
+
+test('Windows killProcessTree terminates a live parent+child tree promptly', onlyWindows, async () => {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000); console.log("READY");'], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+  });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('child did not become ready')), 5000);
+    child.stdout.on('data', chunk => {
+      if (String(chunk).includes('READY')) { clearTimeout(timer); resolve(undefined); }
+    });
+    child.once('exit', () => { clearTimeout(timer); resolve(undefined); });
+  });
+  const exited = new Promise(resolve => child.once('exit', () => resolve(true)));
+  killProcessTree(child.pid, 'SIGKILL');
+  const done = await Promise.race([exited, new Promise(resolve => setTimeout(() => resolve(false), 5000))]);
+  assert.equal(done, true, 'killProcessTree must terminate the spawned child promptly');
 });

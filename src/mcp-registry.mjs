@@ -202,9 +202,10 @@ function trackMcpChild(child) {
 /** @param {any} child */
 async function killChildGroup(child) {
   const pid = child?.pid;
+  const isWin = process.platform === 'win32';
   const kill = signal => {
     try {
-      if (Number.isInteger(pid) && process.platform !== 'win32') process.kill(-pid, signal);
+      if (Number.isInteger(pid) && !isWin) process.kill(-pid, signal);
       else child?.kill(signal);
     } catch {}
   };
@@ -216,17 +217,23 @@ async function killChildGroup(child) {
       clearTimeout(force); clearTimeout(limit);
       child.removeListener('close', finish);
       // A leader exiting is not evidence that its descendants have exited.
-      kill('SIGKILL'); ACTIVE_MCP_PIDS.delete(pid);
+      if (!isWin || (child.exitCode === null && child.signalCode === null)) {
+        kill('SIGKILL');
+      }
+      ACTIVE_MCP_PIDS.delete(pid);
       resolve(undefined);
     };
-    const force = setTimeout(() => kill('SIGKILL'), 400);
+    // On Windows, child.kill('SIGTERM') invokes TerminateProcess immediately, which would
+    // bypass g0d-win-sandbox.exe finally cleanup (ACLs, placeholders, AppContainer profile).
+    // Closing stdin first signals pipe-cancel-on-eof for clean JobObject + ACL teardown.
+    const force = setTimeout(() => kill('SIGKILL'), isWin ? 1500 : 400);
     const limit = setTimeout(() => {
       child.stdin?.destroy(); child.stdout?.destroy(); child.stderr?.destroy();
       finish();
-    }, 1000);
+    }, isWin ? 2500 : 1000);
     child.once('close', finish);
     try { child.stdin?.end?.(); } catch {}
-    kill('SIGTERM');
+    if (!isWin) kill('SIGTERM');
   });
 }
 

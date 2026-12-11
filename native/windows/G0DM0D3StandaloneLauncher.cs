@@ -266,7 +266,7 @@ namespace G0DM0D3Standalone
                 psi.EnvironmentVariables["G0D_PORT"] = port.ToString();
                 psi.EnvironmentVariables["G0D_DATA_DIR"] = _dataDir;
                 psi.EnvironmentVariables["G0D_NATIVE_PID"] = Process.GetCurrentProcess().Id.ToString();
-                psi.EnvironmentVariables["G0D_APP_BUNDLE"] = Path.GetDirectoryName(selfExe) ?? AppDomain.CurrentDomain.BaseDirectory;
+                psi.EnvironmentVariables["G0D_APP_BUNDLE"] = AppDomain.CurrentDomain.BaseDirectory;
                 psi.EnvironmentVariables["DO_NOT_TRACK"] = "1";
                 psi.EnvironmentVariables["OTEL_SDK_DISABLED"] = "true";
                 psi.EnvironmentVariables["DISABLE_TELEMETRY"] = "1";

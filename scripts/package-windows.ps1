@@ -16,6 +16,18 @@ $RuntimeDir = Join-Path $StageDir 'runtime'
 Remove-Item -Recurse -Force $StageDir -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $OutDir, $RuntimeDir | Out-Null
 
+function Write-Utf8NoBom([string]$Path, [string]$Content) {
+  [System.IO.File]::WriteAllText($Path, $Content, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Write-Utf8Bom([string]$Path, [string]$Content) {
+  [System.IO.File]::WriteAllText($Path, $Content, (New-Object System.Text.UTF8Encoding($true)))
+}
+
+function Get-FileSha256Hex([string]$Path) {
+  return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
 function Resolve-CscExe {
   $candidates = @(
     (Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
@@ -49,7 +61,7 @@ if (Test-Path $PkgPath) {
   $PkgObj = Get-Content -Raw $PkgPath | ConvertFrom-Json
   if ($Version) { $PkgObj.version = $Version }
   $PkgObj | Add-Member -NotePropertyName 'buildCommit' -NotePropertyValue $BuildCommit -Force
-  ($PkgObj | ConvertTo-Json -Depth 10) + "`n" | Set-Content -Encoding UTF8 $PkgPath
+  Write-Utf8NoBom $PkgPath (($PkgObj | ConvertTo-Json -Depth 10) + "`n")
 }
 
 # 2. Bundle portable node.exe from the build runner
@@ -68,16 +80,23 @@ if ($Csc) {
     /r:System.Security.dll /r:System.Web.Extensions.dll `
     "/out:$SandboxExe" $SandboxSrc
   if ($LASTEXITCODE -ne 0) { throw "Failed to compile g0d-win-sandbox.cs (exit $LASTEXITCODE)." }
-  Copy-Item -Force $SandboxExe (Join-Path $StageDir 'g0d-win-sandbox.exe')
+  $StageSandboxExe = Join-Path $StageDir 'g0d-win-sandbox.exe'
+  Copy-Item -Force $SandboxExe $StageSandboxExe
+  $SandboxStampJson = (@{
+    sourceSha256 = (Get-FileSha256Hex $SandboxSrc)
+    binarySha256 = (Get-FileSha256Hex $SandboxExe)
+  } | ConvertTo-Json -Compress) + "`n"
+  Write-Utf8NoBom "$SandboxExe.sha256" $SandboxStampJson
+  Write-Utf8NoBom "$StageSandboxExe.sha256" $SandboxStampJson
 }
 
-# 4. Compile native WebView2 + JobObject launcher when .NET 8 SDK is available,
+# 4. Compile native WebView2 + JobObject launcher when .NET 8+ SDK is available,
 #    or fall back to zero-SDK stock csc.exe standalone native launcher.
 $HasDotnetSdk = $false
 $Dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
 if ($Dotnet) {
   $sdks = & dotnet --list-sdks 2>$null
-  if ($LASTEXITCODE -eq 0 -and ($sdks | Where-Object { $_ -match '^8\.' })) {
+  if ($LASTEXITCODE -eq 0 -and ($sdks | Where-Object { $_ -match '^(?:8|9|[1-9]\d+)\.' })) {
     $HasDotnetSdk = $true
   }
 }
@@ -90,7 +109,7 @@ if ($HasDotnetSdk) {
     -o $StageDir
   if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 } elseif ($Csc) {
-  Write-Host ".NET 8 SDK not installed; compiling zero-SDK native G0DM0D3.exe launcher via stock csc.exe..."
+  Write-Host ".NET 8+ SDK not installed; compiling zero-SDK native G0DM0D3.exe launcher via stock csc.exe..."
   $LauncherSrc = Join-Path $Root 'native\windows\G0DM0D3StandaloneLauncher.cs'
   & $Csc /nologo /optimize+ /target:winexe /platform:x64 `
     /r:System.Security.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
@@ -98,24 +117,27 @@ if ($HasDotnetSdk) {
   if ($LASTEXITCODE -ne 0) { throw "Failed to compile G0DM0D3StandaloneLauncher.cs (exit $LASTEXITCODE)." }
 } else {
   Write-Host "No C# compiler installed; emitting portable G0DM0D3.cmd launcher."
-  @"
+  $PortableCmd = @"
 @echo off
 setlocal
 "%~dp0runtime\node.exe" "%~dp0runtime\src\server.mjs" %*
-"@ | Set-Content -Encoding ASCII (Join-Path $StageDir 'G0DM0D3.cmd')
+"@ + "`r`n"
+  Write-Utf8NoBom (Join-Path $StageDir 'G0DM0D3.cmd') $PortableCmd
 }
 
 # 5. Emit g0d.cmd & g0d.ps1 CLI shims for Windows terminals
-@"
+$CliCmd = @"
 @echo off
 setlocal
 "%~dp0runtime\node.exe" "%~dp0runtime\bin\g0d.mjs" %*
-"@ | Set-Content -Encoding ASCII (Join-Path $StageDir 'g0d.cmd')
+"@ + "`r`n"
+Write-Utf8NoBom (Join-Path $StageDir 'g0d.cmd') $CliCmd
 
-@"
+$CliPs = @"
 & (Join-Path `$PSScriptRoot 'runtime\node.exe') (Join-Path `$PSScriptRoot 'runtime\bin\g0d.mjs') @args
 exit `$LASTEXITCODE
-"@ | Set-Content -Encoding UTF8 (Join-Path $StageDir 'g0d.ps1')
+"@ + "`r`n"
+Write-Utf8Bom (Join-Path $StageDir 'g0d.ps1') $CliPs
 
 $ZipPath = Join-Path $OutDir "G0DM0D3-$Version-windows-x64.zip"
 Remove-Item -Force $ZipPath -ErrorAction SilentlyContinue

@@ -1215,6 +1215,9 @@ class CdpSession {
           try {
             if (process.platform === 'win32' && Number.isInteger(proc.pid)) {
               killProcessTree(proc.pid, 'SIGKILL');
+              if (sig === 'SIGKILL') {
+                try { proc.kill('SIGKILL'); } catch {}
+              }
             } else if (process.platform !== 'win32' && Number.isInteger(proc.pid)) {
               process.kill(-proc.pid, sig);
             } else {
@@ -1228,10 +1231,20 @@ class CdpSession {
           const finish = () => { if (done) return; done = true; clearTimeout(killT); clearTimeout(finalT); resolve(); };
           const killT = setTimeout(() => { sendSig('SIGKILL'); }, 1500);
           killT.unref?.();
-          const finalT = setTimeout(finish, 2500);
+          const finalT = setTimeout(() => {
+            if (proc.exitCode === null && proc.signalCode === null) {
+              sendSig('SIGKILL');
+            }
+            finish();
+          }, 2500);
           finalT.unref?.();
           proc.once('close', finish);
+          proc.once('exit', finish);
         });
+      }
+      if (proc) {
+        try { proc.stderr?.destroy(); } catch {}
+        try { proc.unref?.(); } catch {}
       }
       this.latestScreenshot = null;
       this.latestFrame = null;

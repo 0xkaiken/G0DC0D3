@@ -942,11 +942,11 @@ export function createUpdateManager({
 
     // Fallback: open the verified installer in OS default handler / file manager
     const opener = platform === 'darwin'
-      ? ['open', [targetPath]]
+      ? ['open', [targetPath], {}]
       : platform === 'win32'
-        ? ['explorer.exe', ['/select,', targetPath]]
-        : ['xdg-open', [path.dirname(targetPath)]];
-    const openChild = spawnImpl(opener[0], opener[1], { detached: true, stdio: 'ignore' });
+        ? ['explorer.exe', [`/select,"${String(targetPath).replace(/"/g, '')}"`], { windowsVerbatimArguments: true }]
+        : ['xdg-open', [path.dirname(targetPath)], {}];
+    const openChild = spawnImpl(opener[0], opener[1], { detached: true, stdio: 'ignore', ...opener[2] });
     openChild.on('error', () => {});
     openChild.unref();
     return { ok: true, mode: 'open_installer', version, stagedPath: targetPath };

@@ -67,6 +67,12 @@ namespace G0DWinSandbox
             string StringSecurityDescriptor, uint StringSDRevision,
             out IntPtr SecurityDescriptor, out uint SecurityDescriptorSize);
 
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            IntPtr SecurityDescriptor, uint RequestedStringSDRevision,
+            uint SecurityInformation, out IntPtr StringSecurityDescriptor,
+            out uint StringSecurityDescriptorLen);
+
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern bool GetSecurityDescriptorSacl(
             IntPtr pSecurityDescriptor, out bool lpbSaclPresent, out IntPtr pSacl, out bool lpbSaclDefaulted);
@@ -615,14 +621,270 @@ namespace G0DWinSandbox
             public bool WasProtected;
         }
 
+        private sealed class ProtectedRootRecord
+        {
+            public string Key;
+            public string RootPath;
+            public List<ProtectedEntryState> Touched;
+            public bool CreatedPlaceholder;
+        }
+
         private sealed class MandatoryLabelState
         {
+            public string Key;
             public string Path;
+            public string PriorSddl;
             public IntPtr PriorSd;
             public IntPtr PriorSacl;
         }
 
-        private static bool ApplyLowMandatoryLabel(string targetPath, List<MandatoryLabelState> states)
+        private sealed class LeaseHolder
+        {
+            public int Pid { get; set; }
+            public string Created { get; set; }
+        }
+
+        private sealed class LabelLeaseEntry
+        {
+            public string PriorSddl { get; set; }
+            public List<LeaseHolder> Holders { get; set; }
+        }
+
+        private sealed class ProtectedLeaseEntry
+        {
+            public bool CreatedPlaceholder { get; set; }
+            public List<string> OrigProtected { get; set; }
+            public List<LeaseHolder> Holders { get; set; }
+        }
+
+        private sealed class SandboxLeaseStore
+        {
+            public Dictionary<string, LabelLeaseEntry> Labels { get; set; }
+            public Dictionary<string, ProtectedLeaseEntry> Protected { get; set; }
+        }
+
+        private static string NormalizeLeaseKey(string rawPath)
+        {
+            string full = Path.GetFullPath(rawPath);
+            string trimmed = full.TrimEnd('\\', '/');
+            if (trimmed.Length == 2 && trimmed[1] == ':') return (trimmed + "\\").ToLowerInvariant();
+            return trimmed.ToLowerInvariant();
+        }
+
+        private static long GetProcessCreationFileTime(int pid)
+        {
+            if (pid <= 0) return 0;
+            IntPtr h = OpenProcess(SYNCHRONIZE | 0x1000 /* QUERY_LIMITED_INFORMATION */, false, pid);
+            if (h == IntPtr.Zero) return 0;
+            try
+            {
+                long created, exited, kernel, user;
+                if (!GetProcessTimes(h, out created, out exited, out kernel, out user)) return 0;
+                return created;
+            }
+            finally
+            {
+                CloseHandle(h);
+            }
+        }
+
+        private static bool IsLeaseHolderAlive(LeaseHolder holder, int selfPid, long selfCreated)
+        {
+            if (holder == null || holder.Pid <= 0) return false;
+            long expectedCreated;
+            if (!long.TryParse(holder.Created ?? "", out expectedCreated) || expectedCreated <= 0) return false;
+            if (holder.Pid == selfPid && expectedCreated == selfCreated) return true;
+            IntPtr h = OpenProcess(SYNCHRONIZE | 0x1000 /* QUERY_LIMITED_INFORMATION */, false, holder.Pid);
+            if (h == IntPtr.Zero) return false;
+            try
+            {
+                if (WaitForSingleObject(h, 0) != WAIT_TIMEOUT) return false;
+                long created, exited, kernel, user;
+                if (!GetProcessTimes(h, out created, out exited, out kernel, out user)) return false;
+                return created == expectedCreated;
+            }
+            finally
+            {
+                CloseHandle(h);
+            }
+        }
+
+        private static void PruneLeaseHolders(List<LeaseHolder> holders, int selfPid, long selfCreated, bool removeSelf)
+        {
+            if (holders == null) return;
+            for (int i = holders.Count - 1; i >= 0; i--)
+            {
+                var h = holders[i];
+                if (h == null) { holders.RemoveAt(i); continue; }
+                long c;
+                bool isSelf = h.Pid == selfPid && long.TryParse(h.Created ?? "", out c) && c == selfCreated;
+                if (removeSelf && isSelf) { holders.RemoveAt(i); continue; }
+                if (!isSelf && !IsLeaseHolderAlive(h, selfPid, selfCreated)) holders.RemoveAt(i);
+            }
+        }
+
+        private static void AddSelfLeaseHolder(List<LeaseHolder> holders, int selfPid, long selfCreated)
+        {
+            string createdStr = selfCreated.ToString();
+            for (int i = 0; i < holders.Count; i++)
+            {
+                if (holders[i].Pid == selfPid && holders[i].Created == createdStr) return;
+            }
+            holders.Add(new LeaseHolder { Pid = selfPid, Created = createdStr });
+        }
+
+        private static string TryGetLeaseFilePath()
+        {
+            try
+            {
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (string.IsNullOrEmpty(localAppData)) return null;
+                string rootDir = Path.Combine(localAppData, "G0DM0D3");
+                if (!Directory.Exists(rootDir)) Directory.CreateDirectory(rootDir);
+                string stateDir = Path.Combine(rootDir, "sandbox-state");
+                EnsurePrivateDirectory(stateDir);
+                return Path.Combine(stateDir, "acl-leases-v1.json");
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static SandboxLeaseStore LoadLeaseStore(string leasePath)
+        {
+            var empty = new SandboxLeaseStore
+            {
+                Labels = new Dictionary<string, LabelLeaseEntry>(StringComparer.OrdinalIgnoreCase),
+                Protected = new Dictionary<string, ProtectedLeaseEntry>(StringComparer.OrdinalIgnoreCase),
+            };
+            if (string.IsNullOrEmpty(leasePath) || !File.Exists(leasePath)) return empty;
+            try
+            {
+                if (!IsPrivatePath(leasePath, false)) return empty;
+                string json = File.ReadAllText(leasePath, Encoding.UTF8);
+                var ser = new JavaScriptSerializer { MaxJsonLength = 2 * 1024 * 1024 };
+                var loaded = ser.Deserialize<SandboxLeaseStore>(json);
+                if (loaded == null) return empty;
+                var store = new SandboxLeaseStore
+                {
+                    Labels = new Dictionary<string, LabelLeaseEntry>(StringComparer.OrdinalIgnoreCase),
+                    Protected = new Dictionary<string, ProtectedLeaseEntry>(StringComparer.OrdinalIgnoreCase),
+                };
+                if (loaded.Labels != null)
+                {
+                    foreach (var kv in loaded.Labels)
+                    {
+                        if (kv.Value == null) continue;
+                        if (kv.Value.Holders == null) kv.Value.Holders = new List<LeaseHolder>();
+                        store.Labels[kv.Key] = kv.Value;
+                    }
+                }
+                if (loaded.Protected != null)
+                {
+                    foreach (var kv in loaded.Protected)
+                    {
+                        if (kv.Value == null) continue;
+                        if (kv.Value.Holders == null) kv.Value.Holders = new List<LeaseHolder>();
+                        if (kv.Value.OrigProtected == null) kv.Value.OrigProtected = new List<string>();
+                        store.Protected[kv.Key] = kv.Value;
+                    }
+                }
+                return store;
+            }
+            catch
+            {
+                return empty;
+            }
+        }
+
+        private static void SaveLeaseStore(string leasePath, SandboxLeaseStore store)
+        {
+            if (string.IsNullOrEmpty(leasePath) || store == null) return;
+            try
+            {
+                if (store.Labels.Count == 0 && store.Protected.Count == 0)
+                {
+                    if (File.Exists(leasePath) && IsPrivatePath(leasePath, false)) File.Delete(leasePath);
+                    return;
+                }
+                string dir = Path.GetDirectoryName(leasePath);
+                string tmp = Path.Combine(dir, ".acl-leases-" + Guid.NewGuid().ToString("N") + ".tmp");
+                var ser = new JavaScriptSerializer { MaxJsonLength = 2 * 1024 * 1024 };
+                string json = ser.Serialize(store);
+                try
+                {
+                    File.WriteAllText(tmp, json, new UTF8Encoding(false));
+                    if (!IsPrivatePath(tmp, false)) return;
+                    if (File.Exists(leasePath))
+                    {
+                        if (!IsPrivatePath(leasePath, false)) return;
+                        File.Replace(tmp, leasePath, null, true);
+                    }
+                    else
+                    {
+                        File.Move(tmp, leasePath);
+                    }
+                }
+                finally
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static string ReadLabelSddl(IntPtr sd, IntPtr sacl)
+        {
+            if (sd == IntPtr.Zero || sacl == IntPtr.Zero) return "";
+            IntPtr strPtr;
+            uint strLen;
+            if (!ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                sd, SDDL_REVISION_1, LABEL_SECURITY_INFORMATION, out strPtr, out strLen))
+            {
+                return "";
+            }
+            try
+            {
+                return Marshal.PtrToStringUni(strPtr) ?? "";
+            }
+            finally
+            {
+                if (strPtr != IntPtr.Zero) LocalFree(strPtr);
+            }
+        }
+
+        private static void RestoreLabelFromSddl(string targetPath, string priorSddl)
+        {
+            if (IsReparsePoint(targetPath) || !Directory.Exists(targetPath)) return;
+            if (string.IsNullOrEmpty(priorSddl))
+            {
+                SetNamedSecurityInfoW(targetPath, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION,
+                    IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                return;
+            }
+            IntPtr sd;
+            uint sdSize;
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(priorSddl, SDDL_REVISION_1, out sd, out sdSize))
+                return;
+            try
+            {
+                bool saclPresent, saclDefaulted;
+                IntPtr sacl;
+                if (GetSecurityDescriptorSacl(sd, out saclPresent, out sacl, out saclDefaulted))
+                {
+                    SetNamedSecurityInfoW(targetPath, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION,
+                        IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, saclPresent ? sacl : IntPtr.Zero);
+                }
+            }
+            finally
+            {
+                if (sd != IntPtr.Zero) LocalFree(sd);
+            }
+        }
+
+        private static bool ApplyLowMandatoryLabel(string targetPath, List<MandatoryLabelState> states,
+            SandboxLeaseStore leaseStore, int selfPid, long selfCreated)
         {
             if (IsReparsePoint(targetPath) || !Directory.Exists(targetPath)) return false;
             IntPtr owner, group, dacl, priorSacl, priorSd;
@@ -653,7 +915,32 @@ namespace G0DWinSandbox
                     if (priorSd != IntPtr.Zero) LocalFree(priorSd);
                     return false;
                 }
-                states.Add(new MandatoryLabelState { Path = targetPath, PriorSd = priorSd, PriorSacl = priorSacl });
+                string key = NormalizeLeaseKey(targetPath);
+                string priorSddl = ReadLabelSddl(priorSd, priorSacl);
+                if (leaseStore != null && selfCreated > 0)
+                {
+                    LabelLeaseEntry existing;
+                    if (!leaseStore.Labels.TryGetValue(key, out existing) || existing == null)
+                    {
+                        existing = new LabelLeaseEntry
+                        {
+                            PriorSddl = priorSddl,
+                            Holders = new List<LeaseHolder>(),
+                        };
+                        leaseStore.Labels[key] = existing;
+                    }
+                    else
+                    {
+                        PruneLeaseHolders(existing.Holders, selfPid, selfCreated, false);
+                    }
+                    AddSelfLeaseHolder(existing.Holders, selfPid, selfCreated);
+                    if (priorSd != IntPtr.Zero) LocalFree(priorSd);
+                    states.Add(new MandatoryLabelState { Key = key, Path = targetPath, PriorSddl = existing.PriorSddl, PriorSd = IntPtr.Zero, PriorSacl = IntPtr.Zero });
+                }
+                else
+                {
+                    states.Add(new MandatoryLabelState { Key = key, Path = targetPath, PriorSddl = priorSddl, PriorSd = priorSd, PriorSacl = priorSacl });
+                }
                 return true;
             }
             finally
@@ -662,14 +949,30 @@ namespace G0DWinSandbox
             }
         }
 
-        private static void RestoreMandatoryLabels(List<MandatoryLabelState> states)
+        private static void RestoreMandatoryLabels(List<MandatoryLabelState> states,
+            SandboxLeaseStore leaseStore, int selfPid, long selfCreated)
         {
             for (int i = states.Count - 1; i >= 0; i--)
             {
                 var st = states[i];
                 try
                 {
-                    if (!IsReparsePoint(st.Path) && Directory.Exists(st.Path))
+                    if (leaseStore != null && selfCreated > 0)
+                    {
+                        LabelLeaseEntry entry;
+                        if (leaseStore.Labels.TryGetValue(st.Key, out entry) && entry != null)
+                        {
+                            PruneLeaseHolders(entry.Holders, selfPid, selfCreated, true);
+                            if (entry.Holders.Count > 0) continue;
+                            leaseStore.Labels.Remove(st.Key);
+                            RestoreLabelFromSddl(st.Path, entry.PriorSddl);
+                        }
+                        else
+                        {
+                            RestoreLabelFromSddl(st.Path, st.PriorSddl);
+                        }
+                    }
+                    else if (!IsReparsePoint(st.Path) && Directory.Exists(st.Path))
                     {
                         SetNamedSecurityInfoW(st.Path, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION,
                             IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, st.PriorSacl);
@@ -918,7 +1221,7 @@ namespace G0DWinSandbox
             }
         }
 
-        private static void RestoreProtectedOverride(ProtectedEntryState st, SecurityIdentifier acSid)
+        private static void RestoreProtectedOverride(ProtectedEntryState st, SecurityIdentifier acSid, bool restoreInheritance)
         {
             if (IsReparsePoint(st.Path)) return;
             try
@@ -928,7 +1231,7 @@ namespace G0DWinSandbox
                     if (!Directory.Exists(st.Path)) return;
                     var security = Directory.GetAccessControl(st.Path);
                     security.PurgeAccessRules(acSid);
-                    if (!st.WasProtected) security.SetAccessRuleProtection(false, false);
+                    if (restoreInheritance) security.SetAccessRuleProtection(false, false);
                     Directory.SetAccessControl(st.Path, security);
                 }
                 else
@@ -936,11 +1239,87 @@ namespace G0DWinSandbox
                     if (!File.Exists(st.Path)) return;
                     var security = File.GetAccessControl(st.Path);
                     security.PurgeAccessRules(acSid);
-                    if (!st.WasProtected) security.SetAccessRuleProtection(false, false);
+                    if (restoreInheritance) security.SetAccessRuleProtection(false, false);
                     File.SetAccessControl(st.Path, security);
                 }
             }
             catch { }
+        }
+
+        private static bool ContainsPathIgnoreCase(List<string> items, string candidate)
+        {
+            string norm = NormalizeLeaseKey(candidate);
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (NormalizeLeaseKey(items[i]) == norm) return true;
+            }
+            return false;
+        }
+
+        private static void ApplyLeasedProtectedOverride(string targetPath, SecurityIdentifier acSid,
+            bool allowReadOnly, HashSet<string> newlyCreatedPlaceholders, List<ProtectedRootRecord> acquiredRoots,
+            SandboxLeaseStore leaseStore, int selfPid, long selfCreated)
+        {
+            string fullRoot = Path.GetFullPath(targetPath);
+            string key = NormalizeLeaseKey(fullRoot);
+            bool createdHere = newlyCreatedPlaceholders.Contains(key);
+            var touched = new List<ProtectedEntryState>();
+            var rec = new ProtectedRootRecord
+            {
+                Key = key,
+                RootPath = fullRoot,
+                Touched = touched,
+                CreatedPlaceholder = createdHere,
+            };
+            acquiredRoots.Add(rec);
+            bool isNewLease = false;
+            ProtectedLeaseEntry leaseEntry = null;
+            if (leaseStore != null && selfCreated > 0)
+            {
+                if (!leaseStore.Protected.TryGetValue(key, out leaseEntry) || leaseEntry == null)
+                {
+                    isNewLease = true;
+                    leaseEntry = new ProtectedLeaseEntry
+                    {
+                        CreatedPlaceholder = createdHere,
+                        OrigProtected = new List<string>(),
+                        Holders = new List<LeaseHolder>(),
+                    };
+                    leaseStore.Protected[key] = leaseEntry;
+                }
+                else
+                {
+                    PruneLeaseHolders(leaseEntry.Holders, selfPid, selfCreated, false);
+                    if (leaseEntry.Holders.Count == 0)
+                    {
+                        // Previous holders exited without cleanup; do not delete a directory
+                        // that the current caller observed as pre-existing on disk.
+                        leaseEntry.CreatedPlaceholder = createdHere;
+                    }
+                    else if (createdHere)
+                    {
+                        leaseEntry.CreatedPlaceholder = true;
+                    }
+                }
+                AddSelfLeaseHolder(leaseEntry.Holders, selfPid, selfCreated);
+            }
+            try
+            {
+                ApplyProtectedOverride(fullRoot, acSid, allowReadOnly, touched);
+            }
+            finally
+            {
+                if (isNewLease && leaseEntry != null)
+                {
+                    for (int i = 0; i < touched.Count; i++)
+                    {
+                        if (touched[i].WasProtected)
+                        {
+                            leaseEntry.OrigProtected.Add(NormalizeLeaseKey(touched[i].Path));
+                        }
+                    }
+                }
+            }
         }
 
         private static Mutex LockSandboxAcls()
@@ -1152,9 +1531,13 @@ namespace G0DWinSandbox
 
             var grantedDirs = new List<string>();
             var grantedFiles = new List<string>();
-            var protectedStates = new List<ProtectedEntryState>();
+            var protectedRoots = new List<ProtectedRootRecord>();
             var mandatoryLabels = new List<MandatoryLabelState>();
-            var createdPlaceholders = new List<string>();
+            var newlyCreatedPlaceholders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var createdPlaceholderPaths = new List<string>();
+            int selfPid = Process.GetCurrentProcess().Id;
+            long selfCreated = GetProcessCreationFileTime(selfPid);
+            string leasePath = selfCreated > 0 ? TryGetLeaseFilePath() : null;
             bool loopbackAdded = false;
             IntPtr hJob = IntPtr.Zero;
             IntPtr envBlock = IntPtr.Zero;
@@ -1201,18 +1584,21 @@ namespace G0DWinSandbox
 
                 using (var aclLock = LockSandboxAcls())
                 {
+                SandboxLeaseStore setupLeases = !string.IsNullOrEmpty(leasePath) ? LoadLeaseStore(leasePath) : null;
                 try
                 {
                 // 1. Create protected placeholders for non-existent .git/.g0dc0d3/.claude/.opencode
                 foreach (string ph in placeholderDirs)
                 {
                     if (string.IsNullOrEmpty(ph)) continue;
-                    if (!Directory.Exists(ph) && !File.Exists(ph))
+                    string fullPh = Path.GetFullPath(ph);
+                    if (!Directory.Exists(fullPh) && !File.Exists(fullPh))
                     {
-                        Directory.CreateDirectory(ph);
-                        createdPlaceholders.Add(ph);
+                        Directory.CreateDirectory(fullPh);
+                        newlyCreatedPlaceholders.Add(NormalizeLeaseKey(fullPh));
+                        createdPlaceholderPaths.Add(fullPh);
                     }
-                    if (!denyDirs.Contains(ph)) denyDirs.Add(ph);
+                    if (!ContainsPathIgnoreCase(denyDirs, fullPh)) denyDirs.Add(fullPh);
                 }
 
                 // 2. Grant scoped read-write and read-only NTFS ACLs for this ephemeral AppContainer SID
@@ -1221,7 +1607,7 @@ namespace G0DWinSandbox
                     grantedDirs.Add(d);
                     if (!AddAclRule(d, true, acSid, FileSystemRights.Modify | FileSystemRights.Synchronize))
                         throw new IOException("Could not grant required Windows sandbox write access.");
-                    ApplyLowMandatoryLabel(d, mandatoryLabels);
+                    ApplyLowMandatoryLabel(d, mandatoryLabels, setupLeases, selfPid, selfCreated);
                 }
                 foreach (string d in roDirs)
                 {
@@ -1245,11 +1631,18 @@ namespace G0DWinSandbox
                 }
 
                 // 3. Apply Protected DACL overrides on .git / .g0dc0d3 (deny all) and .claude / .opencode (read-only)
-                foreach (string d in denyDirs) ApplyProtectedOverride(d, acSid, false, protectedStates);
-                foreach (string f in denyFiles) ApplyProtectedOverride(f, acSid, false, protectedStates);
-                foreach (string d in readOnlyOverrideDirs) ApplyProtectedOverride(d, acSid, true, protectedStates);
+                foreach (string d in denyDirs)
+                    ApplyLeasedProtectedOverride(d, acSid, false, newlyCreatedPlaceholders, protectedRoots, setupLeases, selfPid, selfCreated);
+                foreach (string f in denyFiles)
+                    ApplyLeasedProtectedOverride(f, acSid, false, newlyCreatedPlaceholders, protectedRoots, setupLeases, selfPid, selfCreated);
+                foreach (string d in readOnlyOverrideDirs)
+                    ApplyLeasedProtectedOverride(d, acSid, true, newlyCreatedPlaceholders, protectedRoots, setupLeases, selfPid, selfCreated);
                 }
-                finally { aclLock.ReleaseMutex(); }
+                finally
+                {
+                    if (setupLeases != null) SaveLeaseStore(leasePath, setupLeases);
+                    aclLock.ReleaseMutex();
+                }
                 }
 
                 // 4. Configure LPAC registryRead (required by Winsock2/WSAStartup in LPAC) + WFP network capabilities
@@ -1618,29 +2011,75 @@ namespace G0DWinSandbox
 
                         using (var aclLock = LockSandboxAcls())
                         {
+                            SandboxLeaseStore cleanupLeases = !string.IsNullOrEmpty(leasePath) ? LoadLeaseStore(leasePath) : null;
                             try
                             {
                                 foreach (string d in grantedDirs) RemoveAclRule(d, true, acSid);
                                 foreach (string f in grantedFiles) RemoveAclRule(f, false, acSid);
-                                for (int i = protectedStates.Count - 1; i >= 0; i--)
-                                    RestoreProtectedOverride(protectedStates[i], acSid);
-                                RestoreMandatoryLabels(mandatoryLabels);
-                                foreach (string placeholder in createdPlaceholders)
+                                var handledPlaceholderKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                for (int r = protectedRoots.Count - 1; r >= 0; r--)
                                 {
-                                    if (!Directory.Exists(placeholder) || IsReparsePoint(placeholder)) continue;
-                                    var permissions = Directory.GetAccessControl(placeholder);
-                                    bool inUse = false;
-                                    foreach (FileSystemAccessRule rule in permissions.GetAccessRules(true, false, typeof(SecurityIdentifier)))
+                                    var rec = protectedRoots[r];
+                                    handledPlaceholderKeys.Add(rec.Key);
+                                    bool isLastHolder = true;
+                                    bool deletePlaceholder = rec.CreatedPlaceholder;
+                                    HashSet<string> origProtectedSet = null;
+                                    if (cleanupLeases != null && selfCreated > 0)
                                     {
-                                        string sid = rule.IdentityReference.Value;
-                                        if (sid.StartsWith("S-1-15-2-", StringComparison.Ordinal) && rule.AccessControlType == AccessControlType.Deny)
-                                        { inUse = true; break; }
+                                        ProtectedLeaseEntry entry;
+                                        if (cleanupLeases.Protected.TryGetValue(rec.Key, out entry) && entry != null)
+                                        {
+                                            PruneLeaseHolders(entry.Holders, selfPid, selfCreated, true);
+                                            if (entry.Holders.Count > 0)
+                                            {
+                                                isLastHolder = false;
+                                                deletePlaceholder = false;
+                                            }
+                                            else
+                                            {
+                                                deletePlaceholder = entry.CreatedPlaceholder || rec.CreatedPlaceholder;
+                                                origProtectedSet = new HashSet<string>(entry.OrigProtected ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+                                                cleanupLeases.Protected.Remove(rec.Key);
+                                            }
+                                        }
                                     }
-                                    if (!inUse && Directory.GetFileSystemEntries(placeholder).Length == 0)
-                                        Directory.Delete(placeholder, false);
+                                    for (int i = rec.Touched.Count - 1; i >= 0; i--)
+                                    {
+                                        var st = rec.Touched[i];
+                                        bool restoreInh = false;
+                                        if (isLastHolder)
+                                        {
+                                            restoreInh = origProtectedSet != null
+                                                ? !origProtectedSet.Contains(NormalizeLeaseKey(st.Path))
+                                                : !st.WasProtected;
+                                        }
+                                        RestoreProtectedOverride(st, acSid, restoreInh);
+                                    }
+                                    if (isLastHolder && deletePlaceholder &&
+                                        Directory.Exists(rec.RootPath) && !IsReparsePoint(rec.RootPath) &&
+                                        Directory.GetFileSystemEntries(rec.RootPath).Length == 0)
+                                    {
+                                        try { Directory.Delete(rec.RootPath, false); } catch { }
+                                    }
+                                }
+                                RestoreMandatoryLabels(mandatoryLabels, cleanupLeases, selfPid, selfCreated);
+                                foreach (string placeholder in createdPlaceholderPaths)
+                                {
+                                    string pKey = NormalizeLeaseKey(placeholder);
+                                    if (handledPlaceholderKeys.Contains(pKey)) continue;
+                                    if (cleanupLeases != null && cleanupLeases.Protected.ContainsKey(pKey)) continue;
+                                    if (!Directory.Exists(placeholder) || IsReparsePoint(placeholder)) continue;
+                                    if (Directory.GetFileSystemEntries(placeholder).Length == 0)
+                                    {
+                                        try { Directory.Delete(placeholder, false); } catch { }
+                                    }
                                 }
                             }
-                            finally { aclLock.ReleaseMutex(); }
+                            finally
+                            {
+                                if (cleanupLeases != null) SaveLeaseStore(leasePath, cleanupLeases);
+                                aclLock.ReleaseMutex();
+                            }
                         }
                     }
                 }

@@ -19,10 +19,10 @@
   },
   "scripts": {
     "desktop:build": "sh scripts/build-macos.sh",
-    "desktop:build:win": "pwsh -File scripts/build-windows.ps1",
+    "desktop:build:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1",
     "package:macos": "sh scripts/package-macos.sh",
     "package:linux": "sh scripts/package-linux.sh",
-    "package:windows": "pwsh -File scripts/package-windows.ps1",
+    "package:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1",
     "typecheck": "npx --yes -p typescript@7.0.2 tsc --noEmit -p tsconfig.json",
     "start": "node src/server.mjs",
     "pretest": "node --check test/smoke.test.mjs",

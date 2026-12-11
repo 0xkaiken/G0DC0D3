@@ -345,21 +345,29 @@ export function killProcessTree(pid, signal = 'SIGKILL') {
   if (!Number.isInteger(pid) || pid <= 0) return;
   if (process.platform !== 'win32') {
     try { process.kill(-pid, signal); return; } catch {}
-    try { process.kill(pid, signal); } catch {}
+    try { process.kill(pid, signal); return; } catch {}
     return;
   }
   const taskkill = path.join(windowsSystem32Dir(), 'taskkill.exe');
+  const fallbackKill = () => {
+    try { process.kill(pid, 'SIGKILL'); } catch {}
+  };
   try {
     const args = signal === 'SIGTERM'
       ? ['/PID', String(pid), '/T']
       : ['/PID', String(pid), '/T', '/F'];
     const killer = spawn(taskkill, args, { stdio: 'ignore', windowsHide: true });
     killer.unref?.();
-    killer.on('error', () => {
-      try { process.kill(pid, 'SIGKILL'); } catch {}
-    });
+    let settled = false;
+    const onSettled = (code) => {
+      if (settled) return;
+      settled = true;
+      if (code !== 0) fallbackKill();
+    };
+    killer.once('error', () => onSettled(1));
+    killer.once('exit', (code) => onSettled(code ?? 1));
   } catch {
-    try { process.kill(pid, 'SIGKILL'); } catch {}
+    fallbackKill();
   }
 }
 
@@ -538,8 +546,36 @@ let helperBuildPromise = null;
 let cachedHelperPath = null;
 
 /**
+ * Verify that a prebuilt `g0d-win-sandbox.exe` has a matching sibling `.sha256` stamp
+ * tying both the exact `g0d-win-sandbox.cs` source hash and the compiled binary hash.
+ * @param {string} exePath
+ * @param {string} expectedSourceSha256
+ * @returns {Promise<boolean>}
+ */
+export async function verifyPrebuiltSandboxStamp(exePath, expectedSourceSha256) {
+  if (!expectedSourceSha256 || !/^[a-f0-9]{64}$/i.test(expectedSourceSha256)) return false;
+  if (!isRegularFileSync(exePath)) return false;
+  const stampPath = `${exePath}.sha256`;
+  if (!isRegularFileSync(stampPath)) return false;
+  try {
+    const raw = await fs.readFile(stampPath, 'utf8');
+    const stamp = JSON.parse(raw);
+    if (!stamp || typeof stamp !== 'object') return false;
+    if (String(stamp.sourceSha256 || '').toLowerCase() !== expectedSourceSha256.toLowerCase()) return false;
+    const expectedBinSha = String(stamp.binarySha256 || '').toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(expectedBinSha)) return false;
+    const exeBytes = await fs.readFile(exePath);
+    const actualBinSha = createHash('sha256').update(exeBytes).digest('hex');
+    return actualBinSha === expectedBinSha;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Locate or auto-compile `g0d-win-sandbox.exe` using stock Windows `csc.exe` (zero external SDKs).
- * Cached by SHA-256 of `native/windows/g0d-win-sandbox.cs`.
+ * Reuses a hash-verified prebuilt sibling binary when present; otherwise caches by SHA-256 of
+ * `native/windows/g0d-win-sandbox.cs`.
  * @param {{ env?: Record<string, string | undefined> }} [opts]
  * @returns {Promise<string>}
  */
@@ -559,16 +595,18 @@ export async function ensureWinSandboxHelper({ env = process.env } = {}) {
   if (helperBuildPromise) return helperBuildPromise;
 
   helperBuildPromise = (async () => {
-    // 1. Prefer packaged sibling binary next to runtime if no .cs source exists (self-contained Windows release zip)
+    // 1. Prefer packaged sibling binary next to runtime (no .cs source, or matching .sha256 stamp)
     const packagedCandidates = [
       path.join(REPO_ROOT, '..', 'g0d-win-sandbox.exe'),
       path.join(REPO_ROOT, 'bin', 'g0d-win-sandbox.exe'),
       path.join(REPO_ROOT, 'native', 'windows', 'bin', 'g0d-win-sandbox.exe'),
     ];
+    let fullSourceHash = null;
     let sourceHash = null;
     if (isRegularFileSync(SANDBOX_CS_PATH)) {
       const srcBytes = await fs.readFile(SANDBOX_CS_PATH);
-      sourceHash = createHash('sha256').update(srcBytes).digest('hex').slice(0, 12);
+      fullSourceHash = createHash('sha256').update(srcBytes).digest('hex');
+      sourceHash = fullSourceHash.slice(0, 12);
     } else {
       for (const cand of packagedCandidates) {
         if (isRegularFileSync(cand)) {
@@ -579,6 +617,14 @@ export async function ensureWinSandboxHelper({ env = process.env } = {}) {
       throw fault('ISOLATION_UNAVAILABLE', 'Windows AppContainer sandbox binary (g0d-win-sandbox.exe) was not found.');
     }
 
+    // Reuse a prebuilt helper if its sibling .sha256 stamp matches both the current .cs source and binary
+    for (const cand of packagedCandidates) {
+      if (await verifyPrebuiltSandboxStamp(cand, fullSourceHash)) {
+        cachedHelperPath = cand;
+        return cand;
+      }
+    }
+
     const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
     const cacheDir = path.join(localAppData, 'G0DM0D3', 'bin');
     const targetExe = path.join(cacheDir, `g0d-win-sandbox-${sourceHash}.exe`);
@@ -587,7 +633,6 @@ export async function ensureWinSandboxHelper({ env = process.env } = {}) {
       return targetExe;
     }
 
-    // Also check prebuilt native/windows/bin/g0d-win-sandbox.exe if matching stamp exists
     const csc = findStockCscCompiler(env);
     if (!csc) {
       for (const cand of packagedCandidates) {
