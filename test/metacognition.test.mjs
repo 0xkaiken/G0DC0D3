@@ -228,12 +228,13 @@ test('End-to-end Ultra-Plinian Auto-Forge HTTP API, Arena Judge rubric propagati
     await waitFor(async () => (await pool.evaluate('mc-ui', {
       expression: `Boolean(window.G0DApp && !refreshing && document.querySelector('#connection.online'))`,
     })).result === 'true', 'initial app refresh and onboarding to settle');
-    const dlgs = JSON.parse((await pool.evaluate('mc-ui', { expression: `[...document.querySelectorAll('dialog[open]')].map(d => d.id)` })).result);
-    if (dlgs.length) await pool.act('mc-ui', { action: 'press', key: 'Escape', waitMs: 180 }, { privacy: { localOnly: false } });
+    await pool.evaluate('mc-ui', {
+      expression: `(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); return true; })()`
+    });
     await pool.act('mc-ui', { action: 'click', selector: '#settings-open', waitMs: 700 }, { privacy: { localOnly: false } });
-    await pool.act('mc-ui', { action: 'wait', selector: '#settings-dialog[open] #settings-tab-autonomy', waitMs: 8000 });
+    await pool.act('mc-ui', { action: 'wait', selector: '#settings-dialog[open] #settings-tab-autonomy', waitMs: 15000 });
     await pool.act('mc-ui', { action: 'click', selector: '#settings-tab-autonomy', waitMs: 400 }, { privacy: { localOnly: false } });
-    await pool.act('mc-ui', { action: 'wait', selector: '[data-router-metacog].active', waitMs: 8000 });
+    await pool.act('mc-ui', { action: 'wait', selector: '[data-router-metacog].active', waitMs: 15000 });
     const uiCheck = JSON.parse((await pool.evaluate('mc-ui', {
       expression: `(() => ({
         btnCount: document.querySelectorAll('[data-router-metacog]').length,

@@ -158,8 +158,9 @@ test('Conclave UX Launchpad: 6 generalized starter agents, 10 diverse long-form 
     await pool.evaluate(sid, {
       expression: `(() => { window.__C10_ERRS = []; window.addEventListener('error', e => window.__C10_ERRS.push(e.message)); window.addEventListener('unhandledrejection', e => window.__C10_ERRS.push(String(e.reason))); return true; })()`
     });
-    const dlgs = JSON.parse((await pool.evaluate(sid, { expression: `[...document.querySelectorAll('dialog[open]')].map(d => d.id)` })).result);
-    if (dlgs.length) await pool.act(sid, { action: 'press', key: 'Escape', waitMs: 200 }, { privacy: { localOnly: false } });
+    await pool.evaluate(sid, {
+      expression: `(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); return true; })()`
+    });
 
     // Open Conclave directly via header button -> Standby Launchpad appears immediately!
     await pool.act(sid, { action: 'click', selector: '#conclave-toggle-btn', waitMs: 450 }, { privacy: { localOnly: false } });

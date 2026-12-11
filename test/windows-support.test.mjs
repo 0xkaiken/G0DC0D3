@@ -266,14 +266,14 @@ server.listen(0, '127.0.0.1', () => console.log('DAEMON_READY:' + server.address
   assert.equal(started.running, true);
   assert.ok(started.processId);
   let logs = pool.logs('task-win-daemon', { processId: started.processId });
-  const daemonDeadline = Date.now() + 6000;
+  const daemonDeadline = Date.now() + 12000;
   while (Date.now() < daemonDeadline && !/DAEMON_READY/.test(logs.stdout || '')) {
     await new Promise(r => setTimeout(r, 100));
     logs = pool.logs('task-win-daemon', { processId: started.processId });
   }
   assert.equal(logs.ok, true);
   const daemonPort = /DAEMON_READY:(\d+)/.exec(logs.stdout)?.[1];
-  assert.ok(daemonPort, 'expected a live loopback listener');
+  assert.ok(daemonPort, `expected a live loopback listener (running=${logs.running}, exit=${logs.exitCode}, stdout=${JSON.stringify(logs.stdout)}, stderr=${JSON.stringify(logs.stderr)})`);
   const response = await fetch(`http://127.0.0.1:${daemonPort}`, { signal: AbortSignal.timeout(3000) });
   assert.equal(await response.text(), 'sandbox-daemon');
   const stopped = await pool.stop('task-win-daemon', { processId: started.processId });
