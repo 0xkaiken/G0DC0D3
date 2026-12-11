@@ -445,7 +445,8 @@ class CdpSession {
       proxyPort: this.networkProxy.port,
     });
     registerBrowserExitReaper();
-    const launchDeadline = Date.now() + 25000;
+    const launchTimeoutMs = process.platform === 'win32' ? 40000 : 25000;
+    const launchDeadline = Date.now() + launchTimeoutMs;
     const proc = spawn(this.binaryPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
     this.proc = proc;
     if (proc.pid) {
@@ -458,7 +459,7 @@ class CdpSession {
     }
     let stderrBuf = '';
     const debugPort = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(fault('BROWSER_LAUNCH_TIMEOUT', 'Contained browser did not open its DevTools port within 25s.')), 25000);
+      const timer = setTimeout(() => reject(fault('BROWSER_LAUNCH_TIMEOUT', `Contained browser did not open its DevTools port within ${Math.round(launchTimeoutMs / 1000)}s.`)), launchTimeoutMs);
       const onData = chunk => {
         stderrBuf += chunk.toString('utf8');
         const m = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(stderrBuf);
@@ -489,7 +490,7 @@ class CdpSession {
     await new Promise((resolve, reject) => {
       const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
       this.ws = ws;
-      const timer = setTimeout(() => reject(fault('BROWSER_CONNECT_TIMEOUT', 'Timed out connecting to contained browser WebSocket.')), 5000);
+      const timer = setTimeout(() => reject(fault('BROWSER_CONNECT_TIMEOUT', 'Timed out connecting to contained browser WebSocket.')), process.platform === 'win32' ? 10000 : 5000);
       ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
       ws.addEventListener('error', () => { clearTimeout(timer); reject(fault('BROWSER_CONNECT_FAILED', 'Failed to connect to contained browser WebSocket.')); }, { once: true });
       ws.addEventListener('message', ev => this._onMessage(String(ev.data || '')));
@@ -927,7 +928,7 @@ class CdpSession {
     let nav;
     try {
       assertActive();
-      nav = await this.send('Page.navigate', { url: safeUrl }, 20000);
+      nav = await this.send('Page.navigate', { url: safeUrl }, process.platform === 'win32' ? 35000 : 20000);
     } catch (err) {
       this.explicitLoopbackNavPending = false;
       syncTopLevelLoopbackFromLastUrl();

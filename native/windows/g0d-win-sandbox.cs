@@ -763,6 +763,7 @@ namespace G0DWinSandbox
             {
                 if (!IsPrivatePath(leasePath, false)) return empty;
                 string json = File.ReadAllText(leasePath, Encoding.UTF8);
+                if (string.IsNullOrEmpty(json) || json.Length <= 2) return empty;
                 var ser = new JavaScriptSerializer { MaxJsonLength = 2 * 1024 * 1024 };
                 var loaded = ser.Deserialize<SandboxLeaseStore>(json);
                 if (loaded == null) return empty;
@@ -803,32 +804,26 @@ namespace G0DWinSandbox
             if (string.IsNullOrEmpty(leasePath) || store == null) return;
             try
             {
+                if ((File.Exists(leasePath) || IsReparsePoint(leasePath)) && !IsPrivatePath(leasePath, false)) return;
+                // Update in place while holding LockSandboxAcls() mutex to avoid per-call
+                // temp-file creation, ReplaceFileW NTFS flush stalls, and AV scan storms.
+                string json;
                 if (store.Labels.Count == 0 && store.Protected.Count == 0)
                 {
-                    if (File.Exists(leasePath) && IsPrivatePath(leasePath, false)) File.Delete(leasePath);
-                    return;
+                    if (!File.Exists(leasePath)) return;
+                    json = "{}";
                 }
-                string dir = Path.GetDirectoryName(leasePath);
-                string tmp = Path.Combine(dir, ".acl-leases-" + Guid.NewGuid().ToString("N") + ".tmp");
-                var ser = new JavaScriptSerializer { MaxJsonLength = 2 * 1024 * 1024 };
-                string json = ser.Serialize(store);
-                try
+                else
                 {
-                    File.WriteAllText(tmp, json, new UTF8Encoding(false));
-                    if (!IsPrivatePath(tmp, false)) return;
-                    if (File.Exists(leasePath))
-                    {
-                        if (!IsPrivatePath(leasePath, false)) return;
-                        File.Replace(tmp, leasePath, null, true);
-                    }
-                    else
-                    {
-                        File.Move(tmp, leasePath);
-                    }
+                    var ser = new JavaScriptSerializer { MaxJsonLength = 2 * 1024 * 1024 };
+                    json = ser.Serialize(store);
                 }
-                finally
+                byte[] bytes = new UTF8Encoding(false).GetBytes(json);
+                using (var fs = new FileStream(leasePath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
                 {
-                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                    fs.Position = 0;
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.SetLength(bytes.Length);
                 }
             }
             catch { }
