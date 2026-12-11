@@ -31,6 +31,9 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Check GitHub Actions pin inventory drift (issue #53)
+        run: node ci/check-toolchain-pins.mjs
+
       - name: Install Linux bubblewrap sandbox
         if: runner.os == 'Linux'
         run: |
